@@ -143,7 +143,7 @@
   </div>
   <div class="spacer"></div>
   <button id="openCamBtn" disabled>Open camera</button>
-  <button class="secondary" id="libBtn" style="display:none;margin-top:10px" disabled>🖼 Upload plate + odometer from Photos</button>
+  <button class="secondary" id="libBtn" style="display:none;margin-top:10px" disabled>🖼 Upload plate + odometer (pick both at once)</button>
   <div class="err" id="startErr"></div>
 </div>
 
@@ -152,11 +152,13 @@
   <div class="row"><button class="small secondary" id="libBack">‹ Back</button><div class="grow"></div></div>
   <h1>Plate + odometer</h1>
   <div class="card"><div class="plate" id="lPlate"></div><div class="sub" id="lLabel"></div></div>
-  <div class="sub">For check-ins already done in the Turo / Mobi app. Pick both photos from your library. The mileage only reaches FleetView if the plate in the photo matches this car.</div>
+  <div class="sub">For check-ins already done in the Turo / Mobi app. Select both photos together — <b>plate first, then odometer</b>. If they land in the wrong spots, tap Swap. The mileage only reaches FleetView if the plate in the photo matches this car.</div>
+  <button class="secondary" id="libPickBoth">🖼 Pick plate + odometer photos</button>
   <h2>1 · License plate photo</h2>
   <div class="card" id="lib_plate"><div class="row odoRow slot"></div><button class="secondary" style="margin-top:8px">Choose plate photo</button></div>
   <h2>2 · Odometer photo</h2>
   <div class="card" id="lib_odo"><div class="row odoRow slot"></div><button class="secondary" style="margin-top:8px">Choose odometer photo</button></div>
+  <button class="small secondary" id="libSwap" style="display:none">⇅ Swap plate and odometer</button>
   <div id="libWarn"></div>
   <h2>Where is the car parked?</h2>
   <input class="text" id="libParked" placeholder="Lot / level / spot (optional)" autocomplete="off">
@@ -216,6 +218,7 @@
 <div id="flash"></div>
 <input id="nativeInput" type="file" accept="image/*" capture="environment">
 <input id="libInput" type="file" accept="image/*">
+<input id="libMulti" type="file" accept="image/*" multiple>
 
 <script>
 (function () {
@@ -663,6 +666,24 @@
     $('lPlate').textContent = pick.plate; $('lLabel').textContent = pick.label + ' · ' + pick.type;
     $('libParked').value = ''; $('libErr').textContent = '';
     renderLib(); show('s-lib');
+    $('libMulti').click();   // one tap: the photo picker opens right away for both photos
+  };
+  $('libPickBoth').onclick = function () { $('libErr').textContent = ''; $('libMulti').click(); };
+  $('libSwap').onclick = function () {
+    if (!lib) return;
+    var t = lib.plate; lib.plate = lib.odo; lib.odo = t; renderLib();
+  };
+  $('libMulti').onchange = function (ev) {
+    var files = Array.prototype.slice.call(ev.target.files || []); ev.target.value = '';
+    if (!lib || !files.length) return;
+    $('libErr').textContent = files.length > 2 ? 'Only the first 2 photos were used — pick just the plate and the odometer' : '';
+    if (files.length === 1) {
+      var had = lib.plate || lib.odo;
+      loadLib(lib.plate ? 'odo' : 'plate', files[0]);
+      if (!had) $('libErr').textContent = 'Got one photo — now pick the other one (or Pick both again)';
+    } else {
+      loadLib('plate', files[0]); loadLib('odo', files[1]);
+    }
   };
   $('libBack').onclick = function () { lib = null; show('s-type'); };
   ['plate', 'odo'].forEach(function (k) {
@@ -671,7 +692,10 @@
   $('libInput').onchange = function (ev) {
     var f = ev.target.files && ev.target.files[0], slot = libSlot; ev.target.value = '';
     if (!f || !lib || !slot) return;
-    var box = $('lib_' + slot).querySelector('.slot');
+    loadLib(slot, f);
+  };
+  function loadLib(slot, f) {
+    var mine = lib, box = $('lib_' + slot).querySelector('.slot');
     box.innerHTML = '<div class="sub">Reading photo…</div>';
     photoDate(f).then(function (taken) {
       var img = new Image(), url = URL.createObjectURL(f);
@@ -679,12 +703,13 @@
         var shot = toJpeg(img, img.naturalWidth, img.naturalHeight, true);   // full odometer quality so digits and plates stay readable
         URL.revokeObjectURL(url);
         shot.takenAt = taken ? taken.toISOString() : '';
+        if (lib !== mine) return;   // screen was left meanwhile
         lib[slot] = shot; renderLib();
       };
-      img.onerror = function () { URL.revokeObjectURL(url); lib[slot] = null; renderLib(); $('libErr').textContent = 'Couldn’t open that photo — try another one'; };
+      img.onerror = function () { URL.revokeObjectURL(url); if (lib !== mine) return; lib[slot] = null; renderLib(); $('libErr').textContent = 'Couldn’t open that photo — try another one'; };
       img.src = url;
     });
-  };
+  }
   function whenText(iso) {
     var d = new Date(iso);
     return d.toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -708,6 +733,8 @@
     });
     $('libWarn').innerHTML = warn.map(function (w) { return '<div class="banner">' + esc(w) + '</div>'; }).join('');
     $('libSave').disabled = !(lib.plate && lib.odo);
+    $('libSwap').style.display = (lib.plate || lib.odo) ? 'block' : 'none';
+    $('libPickBoth').textContent = (lib.plate && lib.odo) ? '🖼 Pick both again' : '🖼 Pick plate + odometer photos';
   }
   $('libSave').onclick = function () {
     if (!lib || !lib.plate || !lib.odo) { $('libErr').textContent = 'Pick both photos first'; return; }
