@@ -586,6 +586,14 @@
     return 'Walkaround · photo ' + (current.walk + 1);
   }
   function openCamera(mode) {
+    // Odometer: always the iPhone's own camera (tap-to-focus on the digits, flash) — owner request 2026-12-04.
+    // Safari can't set the focus point of the in-page camera. Called straight from a tap, so the picker may open.
+    if (mode === 'odo') {
+      odoMode = true; damageMode = false;
+      if (stream) closeCamera();
+      $('nativeInput').click();
+      return;
+    }
     odoMode = mode === 'odo';
     damageMode = false; $('cam').classList.remove('damage'); $('dmgBtn').classList.remove('on'); $('dmgBtn').textContent = 'Damage';
     $('cam').classList.toggle('odo', odoMode);
@@ -724,7 +732,8 @@
         '<div class="grow sub">Odometer photo saved ✓</div><button class="small secondary" id="odoRetake">Retake</button></div>';
       $('odoRetake').onclick = function () { openCamera('odo'); };
     } else {
-      box.innerHTML = '<button id="odoBtn">📷 Take odometer photo</button><div class="sub need" style="margin-top:6px">Required — car on, mileage readable</div>';
+      box.innerHTML = '<button id="odoBtn">📷 Take odometer photo</button><div class="sub need" style="margin-top:6px">Required — car on, mileage readable</div>' +
+        '<div class="sub" style="margin-top:4px">Opens the iPhone camera — tap the numbers to focus before you shoot.</div>';
       $('odoBtn').onclick = function () { openCamera('odo'); };
     }
     $('finishBtn').disabled = !(current && current.odo);
