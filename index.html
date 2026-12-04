@@ -323,7 +323,7 @@
       if (!e.server && attempt < 3) { setTimeout(function () { if (my === loginTry) doLogin(attempt + 1); }, 1500); return; }
       signingIn = false; $('pinErr').style.color = '';
       pin = ''; drawDots();
-      $('pinErr').textContent = e.server ? e.message : 'Can’t reach the server — check signal and enter your PIN again';
+      $('pinErr').textContent = e.server ? e.message : 'Can’t reach the server — check signal and enter your PIN again. (' + (navigator.onLine === false ? 'phone says offline' : e.message || 'no detail') + ')';
     });
   }
   // Safari pauses timers while the screen is locked; if a sign-in stalled, restart it when the page comes back
