@@ -92,6 +92,9 @@
   .doors button.armed { background:var(--warn); color:#000; }
   .doorMsg { font-size:14px; margin-top:6px; }
   .doorMsg:empty { display:none; }
+  .whereBtn { margin-top:8px; padding:12px 8px; font-size:16px; background:var(--card2); border-radius:12px; }
+  .whereMap { display:block; width:100%; border-radius:12px; margin-top:8px; background:#000; }
+  .whereInfo { font-size:14px; margin-top:6px; }
 </style>
 </head>
 <body>
@@ -230,7 +233,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.3.0';
+  var VERSION = '1.4.0';
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -465,8 +468,11 @@
   function doorRow(vehicleId, plate) {
     var w = document.createElement('div');
     w.className = 'doorsWrap';
-    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button></div><div class="doorMsg sub"></div>';
-    var msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('button');
+    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button></div><div class="doorMsg sub"></div>' +
+      '<button class="whereBtn">📍 Where’s the car?</button><div class="whereBox"></div>';
+    var msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('.doors button');
+    var wb = w.querySelector('.whereBtn');
+    wb.onclick = function (ev) { ev.stopPropagation(); if (!wb.disabled) showWhere(vehicleId, wb, w.querySelector('.whereBox')); };
     w.onclick = function (ev) { ev.stopPropagation(); };
     Array.prototype.forEach.call(btns, function (b) {
       var cmd = b.getAttribute('data-cmd'), label = b.textContent, armedAt = 0, t = null;
@@ -486,6 +492,21 @@
       b._reset = reset;
     });
     return w;
+  }
+  function showWhere(vehicleId, btn, box) {
+    btn.disabled = true; btn.textContent = 'Getting live location…';
+    api('where', { vehicleId: vehicleId }).then(function (r) {
+      btn.disabled = false; btn.textContent = '↻ Refresh location';
+      var mins = r.fixMs ? Math.round((Date.now() - r.fixMs) / 60000) : null;
+      var age = mins == null ? '' : mins < 1 ? 'just now' : mins < 60 ? mins + ' min ago' : mins < 2880 ? Math.round(mins / 60) + ' h ago' : Math.round(mins / 1440) + ' days ago';
+      var url = 'https://maps.apple.com/?q=' + r.lat + ',' + r.lng;
+      box.innerHTML = (r.img ? '<a href="' + esc(url) + '" target="_blank" rel="noopener"><img class="whereMap" alt="Map of the car’s location" src="' + esc(r.img) + '"></a>' : '') +
+        '<div class="whereInfo ' + (mins != null && mins > 60 ? 'warn' : 'sub') + '">Live GPS' + (r.fixAt ? ' · ' + esc(r.fixAt) : '') + (age ? ' (' + esc(age) + ')' : '') +
+        (mins != null && mins > 60 ? ' — car may have moved since' : '') + ' · <a class="nav" href="' + esc(url) + '" target="_blank" rel="noopener">Open in Maps ›</a></div>';
+    }).catch(function (e) {
+      btn.disabled = false; btn.textContent = '📍 Where’s the car?';
+      box.innerHTML = '<div class="whereInfo bad">' + esc(e.message) + '</div>';
+    });
   }
   function sendDoor(vehicleId, plate, cmd, btns, msg) {
     function busy(on) { Array.prototype.forEach.call(btns, function (x) { x.disabled = on; }); }
