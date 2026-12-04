@@ -153,27 +153,34 @@
   </div>
   <div class="spacer"></div>
   <button id="openCamBtn" disabled>Open camera</button>
-  <button class="secondary" id="libBtn" style="display:none;margin-top:10px" disabled>🖼 Upload plate + odometer (pick both at once)</button>
+  <button class="secondary" id="libBtn" style="margin-top:10px" disabled>🖼 Upload photos from the library</button>
   <div class="err" id="startErr"></div>
 </div>
 
-<!-- OWNERS: PLATE + ODOMETER FROM THE PHOTO LIBRARY -->
+<!-- UPLOAD FROM THE PHOTO LIBRARY (everyone; jockeys must add walkaround photos) -->
 <div class="screen" id="s-lib">
   <div class="row"><button class="small secondary" id="libBack">‹ Back</button><div class="grow"></div></div>
-  <h1>Plate + odometer</h1>
+  <h1>Upload photos</h1>
   <div class="card"><div class="plate" id="lPlate"></div><div class="sub" id="lLabel"></div></div>
-  <div class="sub">For check-ins already done in the Turo / Mobi app. Select both photos together — <b>plate first, then odometer</b>. If they land in the wrong spots, tap Swap. The mileage only reaches FleetView if the plate in the photo matches this car.</div>
+  <div class="sub">Upload photos you already took. Start with the <b>plate and odometer</b> (select both together — plate first; tap Swap if they land in the wrong spots). The mileage only reaches FleetView if the plate in the photo matches this car. Then add the walkaround and any damage photos.</div>
   <button class="secondary" id="libPickBoth">🖼 Pick plate + odometer photos</button>
   <h2>1 · License plate photo</h2>
   <div class="card" id="lib_plate"><div class="row odoRow slot"></div><button class="secondary" style="margin-top:8px">Choose plate photo</button></div>
   <h2>2 · Odometer photo</h2>
   <div class="card" id="lib_odo"><div class="row odoRow slot"></div><button class="secondary" style="margin-top:8px">Choose odometer photo</button></div>
   <button class="small secondary" id="libSwap" style="display:none">⇅ Swap plate and odometer</button>
+  <h2>3 · Walkaround photos <span class="muted" id="libWalkN"></span></h2>
+  <div class="card"><div class="thumbs" id="libWalkThumbs"></div><div class="sub" id="libWalkSub" style="margin:6px 0"></div>
+    <div class="row"><button class="secondary" id="libWalkAdd">＋ Add walkaround photos</button><button class="small secondary" id="libWalkClear" style="display:none">Clear</button></div></div>
+  <h2>4 · Damage photos <span class="muted" id="libDmgN">(only if there is damage)</span></h2>
+  <div class="card"><div class="thumbs" id="libDmgThumbs"></div>
+    <div class="row" style="margin-top:6px"><button class="secondary" id="libDmgAdd">＋ Add damage photos</button><button class="small secondary" id="libDmgClear" style="display:none">Clear</button></div>
+    <textarea id="libDmgNote" style="display:none;margin-top:8px" placeholder="What and where (e.g. scratch, rear bumper, left side)"></textarea></div>
   <div id="libWarn"></div>
   <h2>Where is the car parked?</h2>
   <input class="text" id="libParked" placeholder="Lot / level / spot (optional)" autocomplete="off">
   <div class="spacer"></div>
-  <button id="libSave" disabled>Save plate + odometer</button>
+  <button id="libSave" disabled>Upload photos</button>
   <div class="err" id="libErr"></div>
 </div>
 
@@ -229,11 +236,12 @@
 <input id="nativeInput" type="file" accept="image/*" capture="environment">
 <input id="libInput" type="file" accept="image/*">
 <input id="libMulti" type="file" accept="image/*" multiple>
+<input id="libMany" type="file" accept="image/*" multiple>
 
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.4.0';
+  var VERSION = '1.5.0';
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -537,7 +545,6 @@
     $('cPlate').textContent = v.plate; $('cLabel').textContent = v.label;
     Array.prototype.forEach.call($('types').children, function (b) { b.classList.toggle('sel', b.getAttribute('data-type') === pick.type); });
     $('openCamBtn').disabled = !pick.type; $('startErr').textContent = '';
-    $('libBtn').style.display = session && session.role === 'owner' ? 'block' : 'none';
     $('libBtn').disabled = !pick.type;
     show('s-type');
   }
@@ -751,16 +758,18 @@
   var lastDone = null;
   $('homeBtn').onclick = function () { show('s-home'); };
 
-  // ---------- OWNERS: plate + odometer from the photo library ----------
+  // ---------- UPLOAD FROM THE PHOTO LIBRARY (everyone) ----------
+  // Plate + odometer are always required (the reader checks the plate before logging mileage); jockeys must
+  // also add walkaround photos (owners may skip them when the walkaround was done in the Turo / Mobi app).
   // Owners do the walkaround inside the Turo / Mobi apps for now; here they only send a plate photo and an
   // odometer photo. Nothing is started on the server until both are picked and Save is tapped. The Drive
   // check-in reader logs the mileage only if the plate in the plate photo matches the car picked here.
   var lib = null, libSlot = null;
   $('libBtn').onclick = function () {
     if (!pick || !pick.type) return;
-    lib = { plate: null, odo: null };
+    lib = { plate: null, odo: null, walk: [], dmg: [], reading: 0 };
     $('lPlate').textContent = pick.plate; $('lLabel').textContent = pick.label + ' · ' + pick.type;
-    $('libParked').value = ''; $('libErr').textContent = '';
+    $('libParked').value = ''; $('libDmgNote').value = ''; $('libErr').textContent = '';
     renderLib(); show('s-lib');
     $('libMulti').click();   // one tap: the photo picker opens right away for both photos
   };
@@ -806,6 +815,36 @@
       img.src = url;
     });
   }
+  // walkaround / damage: many photos at once, read one at a time so the phone doesn't run out of memory
+  var manyKind = null;
+  $('libWalkAdd').onclick = function () { manyKind = 'walk'; $('libErr').textContent = ''; $('libMany').click(); };
+  $('libDmgAdd').onclick = function () { manyKind = 'dmg'; $('libErr').textContent = ''; $('libMany').click(); };
+  $('libWalkClear').onclick = function () { if (lib) { lib.walk = []; renderLib(); } };
+  $('libDmgClear').onclick = function () { if (lib) { lib.dmg = []; renderLib(); } };
+  $('libMany').onchange = function (ev) {
+    var files = Array.prototype.slice.call(ev.target.files || []), kind = manyKind; ev.target.value = '';
+    if (!lib || !kind || !files.length) return;
+    var mine = lib, i = 0;
+    mine.reading += files.length; renderLib();
+    (function next() {
+      if (lib !== mine) return;
+      if (i >= files.length) return;
+      var f = files[i++];
+      photoDate(f).then(function (taken) {
+        var img = new Image(), url = URL.createObjectURL(f);
+        img.onload = function () {
+          var shot = toJpeg(img, img.naturalWidth, img.naturalHeight, false);
+          URL.revokeObjectURL(url);
+          shot.takenAt = taken ? taken.toISOString() : '';
+          if (lib !== mine) return;
+          mine[kind].push(shot); mine.reading--; renderLib(); next();
+        };
+        img.onerror = function () { URL.revokeObjectURL(url); if (lib !== mine) return; mine.reading--; $('libErr').textContent = 'One photo couldn’t be opened and was skipped'; renderLib(); next(); };
+        img.src = url;
+      });
+    })();
+  };
+  function libMinWalk() { return session && session.role === 'owner' ? 0 : 1; }
   function whenText(iso) {
     var d = new Date(iso);
     return d.toLocaleDateString([], { weekday: 'short', month: 'numeric', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -818,38 +857,57 @@
         (s.takenAt ? 'Taken ' + esc(whenText(s.takenAt)) : 'Photo date unknown — today will be used') + '</div>' : '';
       card.querySelector('button').textContent = s ? 'Change photo' : (k === 'plate' ? 'Choose plate photo' : 'Choose odometer photo');
     });
+    var thumbs = function (arr) { return arr.map(function (x) { return '<img src="' + x.thumb + '">'; }).join(''); };
+    $('libWalkThumbs').innerHTML = thumbs(lib.walk); $('libDmgThumbs').innerHTML = thumbs(lib.dmg);
+    $('libWalkN').textContent = lib.walk.length ? '(' + lib.walk.length + ')' : (libMinWalk() ? '(required)' : '(optional)');
+    $('libDmgN').textContent = lib.dmg.length ? '(' + lib.dmg.length + ')' : '(only if there is damage)';
+    $('libWalkSub').textContent = lib.reading ? 'Reading photos… ' + lib.reading + ' left' : (lib.walk.length ? '' : 'Select all the walkaround photos at once');
+    $('libWalkAdd').textContent = lib.walk.length ? '＋ Add more walkaround photos' : '＋ Add walkaround photos';
+    $('libWalkClear').style.display = lib.walk.length ? 'block' : 'none';
+    $('libDmgClear').style.display = lib.dmg.length ? 'block' : 'none';
+    $('libDmgNote').style.display = lib.dmg.length ? 'block' : 'none';
     var warn = [];
     if (lib.plate && lib.odo && lib.plate.takenAt && lib.odo.takenAt &&
         Math.abs(Date.parse(lib.plate.takenAt) - Date.parse(lib.odo.takenAt)) > 3 * 3600000) {
-      warn.push('These two photos were taken more than 3 hours apart. Make sure they’re from the same car and visit.');
+      warn.push('The plate and odometer photos were taken more than 3 hours apart. Make sure they’re from the same car and visit.');
     }
-    ['plate', 'odo'].forEach(function (k) {
-      var s = lib[k];
-      if (s && s.takenAt && Date.now() - Date.parse(s.takenAt) > 2 * 86400000) warn.push('The ' + (k === 'plate' ? 'plate' : 'odometer') + ' photo is more than 2 days old.');
-    });
+    var all = [lib.plate, lib.odo].concat(lib.walk, lib.dmg).filter(function (x) { return x && x.takenAt; }).map(function (x) { return Date.parse(x.takenAt); });
+    var old = all.filter(function (t) { return Date.now() - t > 2 * 86400000; }).length;
+    if (old) warn.push(old + ' photo' + (old === 1 ? ' is' : 's are') + ' more than 2 days old.');
+    if (all.length > 1 && Math.max.apply(null, all) - Math.min.apply(null, all) > 6 * 3600000) warn.push('These photos were taken more than 6 hours apart. Make sure they’re all from this car and this visit.');
+    if (lib.walk.length && lib.walk.length < 8 && !lib.reading) warn.push('Only ' + lib.walk.length + ' walkaround photo' + (lib.walk.length === 1 ? '' : 's') + ' — Turo needs the whole car: all sides, corners, wheels, interior.');
     $('libWarn').innerHTML = warn.map(function (w) { return '<div class="banner">' + esc(w) + '</div>'; }).join('');
-    $('libSave').disabled = !(lib.plate && lib.odo);
+    var total = (lib.plate ? 1 : 0) + (lib.odo ? 1 : 0) + lib.walk.length + lib.dmg.length;
+    $('libSave').disabled = !(lib.plate && lib.odo) || lib.walk.length < libMinWalk() || lib.reading > 0;
+    $('libSave').textContent = lib.reading ? 'Reading photos…' : !(lib.plate && lib.odo) ? 'Pick the plate + odometer first' :
+      lib.walk.length < libMinWalk() ? 'Add the walkaround photos' : 'Upload ' + total + ' photos';
     $('libSwap').style.display = (lib.plate || lib.odo) ? 'block' : 'none';
     $('libPickBoth').textContent = (lib.plate && lib.odo) ? '🖼 Pick both again' : '🖼 Pick plate + odometer photos';
   }
   $('libSave').onclick = function () {
     if (!lib || !lib.plate || !lib.odo) { $('libErr').textContent = 'Pick both photos first'; return; }
+    if (lib.reading) { $('libErr').textContent = 'Still reading photos — one moment'; return; }
+    if (lib.walk.length < libMinWalk()) { $('libErr').textContent = 'Add the walkaround photos first'; return; }
     var btn = $('libSave'); btn.disabled = true; btn.textContent = 'Saving…'; $('libErr').textContent = '';
-    var shots = lib, parked = $('libParked').value.trim(), p = pick;
+    var shots = lib, parked = $('libParked').value.trim(), dmgNote = $('libDmgNote').value.trim(), p = pick;
     api('start', { vehicleId: p.vehicleId, type: p.type, assignmentId: p.assignmentId }).then(function (r) {
       var id = r.checkinId, now = new Date().toISOString();
       stats[id] = stats[id] || { total: 0, done: 0 };
       enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'plate', dataUrl: shots.plate.dataUrl, takenAt: shots.plate.takenAt || now });
       enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'odo', dataUrl: shots.odo.dataUrl, takenAt: shots.odo.takenAt || now });
-      enqueue({ op: 'finish', checkinId: id, photos: 2, odo: true, damage: false, damageNote: '', parkedAt: parked });
-      btn.textContent = 'Save plate + odometer';
-      lib = null;
+      shots.walk.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'walk', dataUrl: x.dataUrl, takenAt: x.takenAt || now }); });
+      shots.dmg.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'damage', dataUrl: x.dataUrl, takenAt: x.takenAt || now }); });
+      var total = 2 + shots.walk.length + shots.dmg.length;
+      enqueue({ op: 'finish', checkinId: id, photos: total, odo: true, damage: shots.dmg.length > 0, damageNote: dmgNote, parkedAt: parked });
+      btn.textContent = 'Upload photos';
+      lib = null; $('libDmgNote').value = '';
       $('doneTitle').textContent = r.plate + ' · ' + r.type;
-      $('doneSub').textContent = 'Plate + odometer photos saved. FleetView logs the mileage once the plate in the photo is checked against ' + r.plate + '.';
-      $('refreshNote').innerHTML = '';
+      $('doneSub').textContent = total + ' photos saved — they upload in the background (keep the page open until the banner clears). FleetView logs the mileage once the plate in the photo is checked against ' + r.plate + '.';
+      $('refreshNote').innerHTML = r.refreshAfter ?
+        '<div class="banner">Next trip is more than 24 hours away. Do a <b>Refresh</b> check-in on this car after <b>' + esc(r.refreshAfter) + '</b> so the photos count for Turo.</div>' : '';
       show('s-done'); renderPending();
     }).catch(function (e) {
-      btn.textContent = 'Save plate + odometer'; btn.disabled = false;
+      btn.disabled = false; renderLib();
       $('libErr').textContent = e.server ? e.message : 'No connection — move to better signal and try again';
     });
   };
