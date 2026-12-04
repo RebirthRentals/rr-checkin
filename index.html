@@ -132,9 +132,9 @@
 <div class="screen" id="s-car">
   <div class="row"><button class="small secondary" data-back="s-home">‹ Back</button><div class="grow"></div></div>
   <h1 id="carTitle">Which car?</h1>
-  <div class="sub" id="carSub">Type part of the plate</div>
+  <div class="sub" id="carSub">Type part of the plate, make or model</div>
   <div class="spacer"></div>
-  <input class="search" id="carSearch" placeholder="e.g. 62R" autocomplete="off" autocapitalize="characters" spellcheck="false">
+  <input class="search" id="carSearch" placeholder="e.g. 62R or Pilot" autocomplete="off" autocapitalize="characters" spellcheck="false">
   <div id="carList"></div>
 </div>
 
@@ -436,7 +436,7 @@
     var q = norm($('carSearch').value), el = $('carList');
     el.innerHTML = '';
     vehicles.forEach(function (v) {
-      var hitOld = '', match = !q || norm(v.plate).indexOf(q) >= 0;
+      var hitOld = '', match = !q || norm(v.plate).indexOf(q) >= 0 || norm(v.label).indexOf(q) >= 0;   // plate, or year / make / model / color
       if (!match && q) {
         (v.oldPlates || []).concat(v.pendingPlate ? [v.pendingPlate] : []).forEach(function (p) { if (norm(p).indexOf(q) >= 0) { match = true; hitOld = p; } });
       }
@@ -460,7 +460,7 @@
   function setDoorsMode(on) {
     doorsMode = on;
     $('carTitle').textContent = on ? 'Lock / unlock' : 'Which car?';
-    $('carSub').textContent = on ? 'Cars with remote lock · type part of the plate' : 'Type part of the plate';
+    $('carSub').textContent = on ? 'Cars with remote lock · type part of the plate, make or model' : 'Type part of the plate, make or model';
   }
 
   // ---------- DOORS (MooveTrax lock / unlock) ----------
