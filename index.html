@@ -86,6 +86,12 @@
   .big { font-size:44px; }
   .spacer { height:12px; }
   .err { color:var(--bad); min-height:22px; text-align:center; margin-top:10px; }
+  /* doors (MooveTrax lock / unlock) */
+  .doors { display:flex; gap:8px; margin-top:12px; }
+  .doors button { flex:1; padding:12px 8px; font-size:16px; background:var(--card2); border-radius:12px; }
+  .doors button.armed { background:var(--warn); color:#000; }
+  .doorMsg { font-size:14px; margin-top:6px; }
+  .doorMsg:empty { display:none; }
 </style>
 </head>
 <body>
@@ -110,6 +116,7 @@
   <div id="pendingBanner"></div>
   <div class="spacer"></div>
   <button id="newBtn">Start a check-in</button>
+  <button class="secondary" id="doorsBtn" style="display:none;margin-top:10px">🔑 Lock / unlock a car</button>
   <h2>Today</h2>
   <div id="todayList"><div class="sub">Loading…</div></div>
   <h2>Tomorrow</h2>
@@ -121,8 +128,8 @@
 <!-- CAR PICKER -->
 <div class="screen" id="s-car">
   <div class="row"><button class="small secondary" data-back="s-home">‹ Back</button><div class="grow"></div></div>
-  <h1>Which car?</h1>
-  <div class="sub">Type part of the plate</div>
+  <h1 id="carTitle">Which car?</h1>
+  <div class="sub" id="carSub">Type part of the plate</div>
   <div class="spacer"></div>
   <input class="search" id="carSearch" placeholder="e.g. 62R" autocomplete="off" autocapitalize="characters" spellcheck="false">
   <div id="carList"></div>
@@ -223,7 +230,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.2.0';
+  var VERSION = '1.3.0';
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -332,6 +339,8 @@
   function enterHome() {
     $('hello').textContent = 'Hi ' + session.name;
     $('homeSub').textContent = session.role === 'owner' ? 'Owner — all jobs' : 'Your jobs';
+    $('doorsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
+    loadDoorCars();
     show('s-home');
     loadVehicles();
   }
@@ -399,8 +408,9 @@
           (j.keyNote ? '<div class="kv"><b>Key:</b> ' + esc(j.keyNote) + '</div>' : '') +
           (j.notes ? '<div class="kv"><b>Notes:</b> ' + esc(j.notes) + '</div>' : '');
         if (day === 'today' && !done && !cancelled) {
-          c.onclick = function (ev) { if (ev.target.closest('a')) return; startFromJob(j); };
+          c.onclick = function (ev) { if (ev.target.closest('a') || ev.target.closest('.doorsWrap')) return; startFromJob(j); };
         }
+        if (day === 'today' && !cancelled && hasDoors(j.vehicleId)) c.appendChild(doorRow(j.vehicleId, j.plate));
         el.appendChild(c);
         seen[j.id] = seen[j.id] || j.updated;
       });
@@ -420,19 +430,84 @@
         (v.oldPlates || []).concat(v.pendingPlate ? [v.pendingPlate] : []).forEach(function (p) { if (norm(p).indexOf(q) >= 0) { match = true; hitOld = p; } });
       }
       if (!match) return;
+      if (doorsMode && !hasDoors(v.id)) return;
       var c = document.createElement('div');
-      c.className = 'card tap';
+      c.className = doorsMode ? 'card' : 'card tap';
       c.innerHTML = '<span class="plate">' + esc(v.plate) + '</span>' +
         (hitOld ? '<span class="tag">' + (hitOld === v.pendingPlate ? 'new plate ' : 'was ') + esc(hitOld) + '</span>' : '') +
         (v.onHold ? '<span class="tag warn">On hold</span>' : '') +
         '<div class="sub">' + esc(v.label) + '</div>';
-      c.onclick = function () { pickCar(v, null); };
+      if (doorsMode) c.appendChild(doorRow(v.id, v.plate));
+      else c.onclick = function () { pickCar(v, null); };
       el.appendChild(c);
     });
-    if (!el.children.length) el.innerHTML = '<div class="sub" style="margin-top:12px">No car matches “' + esc($('carSearch').value) + '”</div>';
+    if (!el.children.length) el.innerHTML = '<div class="sub" style="margin-top:12px">' + (doorsMode && !q ? 'No cars with remote lock' : 'No car matches “' + esc($('carSearch').value) + '”') + '</div>';
   }
   $('carSearch').oninput = renderCars;
-  $('newBtn').onclick = function () { $('carSearch').value = ''; renderCars(); show('s-car'); loadVehicles(); };
+  $('newBtn').onclick = function () { setDoorsMode(false); $('carSearch').value = ''; renderCars(); show('s-car'); loadVehicles(); };
+  $('doorsBtn').onclick = function () { setDoorsMode(true); $('carSearch').value = ''; renderCars(); show('s-car'); loadVehicles(); loadDoorCars(); };
+  function setDoorsMode(on) {
+    doorsMode = on;
+    $('carTitle').textContent = on ? 'Lock / unlock' : 'Which car?';
+    $('carSub').textContent = on ? 'Cars with remote lock · type part of the plate' : 'Type part of the plate';
+  }
+
+  // ---------- DOORS (MooveTrax lock / unlock) ----------
+  var doorsMode = false, doorIds = store('rr_doors') || [];
+  function hasDoors(id) { return doorIds.indexOf(id) >= 0; }
+  function loadDoorCars() {
+    api('doorCars').then(function (r) {
+      doorIds = r.ids || []; store('rr_doors', doorIds);
+      if (jobsCache && $('s-home').classList.contains('on')) renderJobs(jobsCache);
+      if ($('s-car').classList.contains('on')) renderCars();
+    }).catch(function () {});
+  }
+  function doorRow(vehicleId, plate) {
+    var w = document.createElement('div');
+    w.className = 'doorsWrap';
+    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button></div><div class="doorMsg sub"></div>';
+    var msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('button');
+    w.onclick = function (ev) { ev.stopPropagation(); };
+    Array.prototype.forEach.call(btns, function (b) {
+      var cmd = b.getAttribute('data-cmd'), label = b.textContent, armedAt = 0, t = null;
+      function reset() { clearTimeout(t); armedAt = 0; b.classList.remove('armed'); b.textContent = label; }
+      b.onclick = function (ev) {
+        ev.stopPropagation();
+        if (b.disabled) return;
+        if (!armedAt) {
+          Array.prototype.forEach.call(btns, function (x) { if (x !== b && x._reset) x._reset(); });
+          armedAt = Date.now(); b.classList.add('armed'); b.textContent = 'Tap again to ' + cmd;
+          msg.className = 'doorMsg sub'; msg.textContent = '';
+          t = setTimeout(reset, 4000); return;
+        }
+        if (Date.now() - armedAt < 600) return;           // ignore an accidental double-tap
+        reset(); sendDoor(vehicleId, plate, cmd, btns, msg);
+      };
+      b._reset = reset;
+    });
+    return w;
+  }
+  function sendDoor(vehicleId, plate, cmd, btns, msg) {
+    function busy(on) { Array.prototype.forEach.call(btns, function (x) { x.disabled = on; }); }
+    function say(text, cls) { msg.className = 'doorMsg ' + (cls || 'sub'); msg.textContent = text; }
+    busy(true);
+    function go(pos) {
+      say(cmd === 'unlock' ? 'Sending unlock…' : 'Sending lock…');
+      api('door', Object.assign({ vehicleId: vehicleId, cmd: cmd }, pos || {})).then(function () {
+        busy(false);
+        say((cmd === 'unlock' ? '🔓 Unlock' : '🔒 Lock') + ' sent to ' + plate + ' — give it a few seconds. If nothing happens, try once more.', 'ok');
+      }).catch(function (e) { busy(false); say(e.message, 'bad'); });
+    }
+    if (cmd !== 'unlock' || !navigator.geolocation) return go(null);
+    say('Checking your location…');
+    navigator.geolocation.getCurrentPosition(function (p) {
+      go({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy) });
+    }, function () {
+      if (session && session.role === 'owner') return go(null);
+      busy(false);
+      say('Location is off — allow Location for this page (iPhone Settings › Privacy › Location Services › Safari Websites), then try again.', 'bad');
+    }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 });
+  }
 
   // ---------- TYPE / CONFIRM ----------
   var pick = null;   // {vehicle, type, assignmentId}
