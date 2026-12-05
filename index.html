@@ -273,7 +273,7 @@
 
   function api(op, data) {
     var body = Object.assign({ op: op, token: session && session.token }, data || {});
-    var ms = op === 'photo' ? 90000 : 25000, ctl = window.AbortController ? new AbortController() : null;
+    var ms = op === 'photo' ? 90000 : (op === 'door' || op === 'where') ? 90000 : 25000, ctl = window.AbortController ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, ms);
     var req = fetch(ENDPOINT, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { return r.text(); })
@@ -521,11 +521,18 @@
     function say(text, cls) { msg.className = 'doorMsg ' + (cls || 'sub'); msg.textContent = text; }
     busy(true);
     function go(pos) {
-      say(cmd === 'unlock' ? 'Sending unlock…' : 'Sending lock…');
+      var t0 = Date.now(), word = cmd === 'unlock' ? 'unlock' : 'lock';
+      say('Sending ' + word + '…');
+      // on a weak cell signal the answer can take a while — show that we're still waiting instead of looking stuck
+      var tick = setInterval(function () { say('Still waiting for an answer… ' + Math.round((Date.now() - t0) / 1000) + ' s'); }, 3000);
       api('door', Object.assign({ vehicleId: vehicleId, cmd: cmd }, pos || {})).then(function () {
-        busy(false);
+        clearInterval(tick); busy(false);
         say((cmd === 'unlock' ? '🔓 Unlock' : '🔒 Lock') + ' sent to ' + plate + ' — give it a few seconds. If nothing happens, try once more.', 'ok');
-      }).catch(function (e) { busy(false); say(e.message, 'bad'); });
+      }).catch(function (e) {
+        clearInterval(tick); busy(false);
+        // A slow answer doesn't mean the command failed — MooveTrax may already have done it. Don't invite a blind retry.
+        say(e.server ? e.message : 'No answer from the server (' + e.message + '). The ' + cmd + ' may still have gone through — check the car before trying again.', 'bad');
+      });
     }
     if (cmd !== 'unlock' || !navigator.geolocation) return go(null);
     say('Checking your location…');
