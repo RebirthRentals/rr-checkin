@@ -30,6 +30,9 @@
   .muted { color:var(--muted); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
   .tag { display:inline-block; font-size:12px; font-weight:700; padding:3px 8px; border-radius:999px; background:var(--card2); color:var(--muted); margin-left:6px; vertical-align:middle; }
   .tag.bad { background:#3a1d22; color:var(--bad); } .tag.warn { background:#3a301a; color:var(--warn); } .tag.ok { background:#163326; color:var(--ok); }
+  .who { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:700; margin:16px 0 8px; }
+  .who .n { font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--card2); color:var(--muted); }
+  .who .me { font-size:12px; color:var(--accent); font-weight:600; }
   .job.done { opacity:.55; } .job.overdue { border-color:var(--bad); }
   .kv { font-size:15px; margin-top:6px; } .kv b { color:var(--muted); font-weight:600; }
   a.nav { color:var(--accent); font-weight:600; text-decoration:none; white-space:nowrap; }
@@ -390,12 +393,38 @@
     var seen = store('rr_seen') || {}, nowMin = new Date().getHours() * 60 + new Date().getMinutes();
     var lists = { today: [], tomorrow: [] };
     (r.jobs || []).forEach(function (j) { lists[j.day === 'tomorrow' ? 'tomorrow' : 'today'].push(j); });
-    lists.today.sort(function (a, b) { return (a.status === 'done') - (b.status === 'done'); });
+    var closed = function (j) { return j.status === 'done' || j.status === 'cancelled'; };
+    var dueKey = function (j) { var m = minutesOf(j.dueTime); return (j.dueDate || '') + (m == null ? '9999' : ('000' + m).slice(-4)); };
+    ['today', 'tomorrow'].forEach(function (d) {
+      lists[d].sort(function (a, b) { return (closed(a) - closed(b)) || (dueKey(a) < dueKey(b) ? -1 : dueKey(a) > dueKey(b) ? 1 : 0); });
+    });
+    var grouped = session && session.role === 'owner';
     ['today', 'tomorrow'].forEach(function (day) {
       var el = $(day + 'List');
       if (!lists[day].length) { el.innerHTML = '<div class="sub">No jobs</div>'; return; }
       el.innerHTML = '';
-      lists[day].forEach(function (j) {
+      var order = lists[day];
+      if (grouped) {   // owners: jobs grouped under who's doing them (you first, then A–Z, unassigned last)
+        var me = session.name, groups = {};
+        order.forEach(function (j) { var k = j.assignee || ''; (groups[k] = groups[k] || []).push(j); });
+        var names = Object.keys(groups).sort(function (a, b) {
+          var ra = a === me ? 0 : a === '' ? 2 : 1, rb = b === me ? 0 : b === '' ? 2 : 1;
+          return ra - rb || a.localeCompare(b);
+        });
+        order = [];
+        names.forEach(function (n) {
+          var open = groups[n].filter(function (j) { return !closed(j); }).length;
+          order.push({ _head: n, _open: open, _all: groups[n].length });
+          order = order.concat(groups[n]);
+        });
+      }
+      order.forEach(function (j) {
+        if (j._head !== undefined) {
+          var h = document.createElement('div'); h.className = 'who';
+          h.innerHTML = esc(j._head || 'Unassigned') + (j._head === session.name ? ' <span class="me">(you)</span>' : '') +
+            '<span class="n">' + (j._open === j._all ? j._all : j._open + ' open · ' + j._all) + '</span>';
+          el.appendChild(h); return;
+        }
         var done = j.status === 'done', cancelled = j.status === 'cancelled';
         var carry = day === 'today' && j.dueDate < r.today;
         var due = minutesOf(j.dueTime);
@@ -412,7 +441,7 @@
           '<div class="row"><div class="grow"><span class="plate">' + esc(j.plate) + '</span>' + tags + '</div>' +
           '<div class="muted">' + esc(j.dueTime || '') + '</div></div>' +
           '<div class="sub">' + esc(j.label) + '</div>' +
-          '<div class="kv"><b>' + esc(j.type || 'Job') + '</b>' + (j.assignee ? ' · ' + esc(j.assignee) : '') + '</div>' +
+          '<div class="kv"><b>' + esc(j.type || 'Job') + '</b>' + (j.assignee && !grouped ? ' · ' + esc(j.assignee) : '') + '</div>' +
           (j.carAt ? '<div class="kv"><b>Car is at:</b> ' + esc(placeText(j.carAt)) + (j.parking ? ' · ' + esc(j.parking) : '') +
             (j.locationAt ? ' <span class="muted">(' + esc(ago(j.locationAt)) + ')</span>' : '') + navLink(j.carAt) + '</div>' : '') +
           (j.takeTo && j.takeTo !== j.carAt ? '<div class="kv"><b>Take it to:</b> ' + esc(j.takeTo) + navLink(j.takeTo) + '</div>' : '') +
