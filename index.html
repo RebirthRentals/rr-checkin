@@ -33,6 +33,7 @@
   .who { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:700; margin:16px 0 8px; }
   .who .n { font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--card2); color:var(--muted); }
   .who .me { font-size:12px; color:var(--accent); font-weight:600; }
+  .cd { font-weight:700; } .cd.ok { color:var(--ok); } .cd.warn { color:var(--warn); } .cd.bad { color:var(--bad); }
   .job.done { opacity:.55; } .job.overdue { border-color:var(--bad); }
   .kv { font-size:15px; margin-top:6px; } .kv b { color:var(--muted); font-weight:600; }
   a.nav { color:var(--accent); font-weight:600; text-decoration:none; white-space:nowrap; }
@@ -389,6 +390,29 @@
     if (mins < 2880) return Math.round(mins / 60) + ' h ago';
     return Math.round(mins / 1440) + ' days ago';
   }
+  // ---------- COUNTDOWNS: Post-trip checkout photos are due within 24 h of the return; other jobs by their due time ----------
+  function deadlineOf(j) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(j.dueDate || ''); if (!m) return null;
+    var mins = minutesOf(j.dueTime); if (mins == null) mins = 23 * 60 + 59;
+    var t = new Date(+m[1], +m[2] - 1, +m[3], Math.floor(mins / 60), mins % 60).getTime();
+    return j.type === 'Post-trip' ? t + 24 * 3600 * 1000 : t;
+  }
+  function span(ms) {
+    var mins = Math.max(0, Math.round(ms / 60000)), d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), mi = mins % 60;
+    return d ? d + ' d ' + h + ' h' : h ? h + ' h ' + mi + ' min' : mi + ' min';
+  }
+  function cdHtml(dl, post) {
+    var left = dl - Date.now(), when = new Date(dl), by = when.toLocaleDateString([], { weekday: 'short' }) + ' ' + when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    var what = post ? 'Checkout photos' : 'Due';
+    return left >= 0 ? '⏱ ' + what + (post ? ' due in ' : ' in ') + span(left) + ' <span class="muted">· by ' + esc(by) + '</span>'
+                     : '⏱ ' + (post ? what + ' overdue' : 'Overdue') + ' by ' + span(-left) + ' <span class="muted">· was due ' + esc(by) + '</span>';
+  }
+  function cdClass(dl) { var left = dl - Date.now(); return left < 0 ? 'bad' : left < 6 * 3600 * 1000 ? 'warn' : 'ok'; }
+  function tickCountdowns() {
+    var els = document.querySelectorAll('.cd[data-dl]');
+    for (var i = 0; i < els.length; i++) { var dl = +els[i].getAttribute('data-dl'); els[i].innerHTML = cdHtml(dl, els[i].getAttribute('data-pt') === '1'); els[i].className = 'kv cd ' + cdClass(dl); }
+  }
+  setInterval(tickCountdowns, 30000);
   function renderJobs(r) {
     var seen = store('rr_seen') || {}, nowMin = new Date().getHours() * 60 + new Date().getMinutes();
     var lists = { today: [], tomorrow: [] };
@@ -427,13 +451,14 @@
         }
         var done = j.status === 'done', cancelled = j.status === 'cancelled';
         var carry = day === 'today' && j.dueDate < r.today;
-        var due = minutesOf(j.dueTime);
-        var overdue = day === 'today' && !done && !cancelled && (carry || (due != null && due < nowMin));
+        var dl = deadlineOf(j);
+        var overdue = !done && !cancelled && dl != null && Date.now() > dl;
         var changed = seen[j.id] && seen[j.id] !== j.updated && !done;
         var tags = '';
         if (cancelled) tags += '<span class="tag bad">Cancelled</span>';
         else if (done) tags += '<span class="tag ok">Done ✓</span>';
-        else if (overdue) tags += '<span class="tag bad">' + (carry ? 'From ' + esc(j.dueDate.slice(5)) : 'Late') + '</span>';
+        else if (overdue) tags += '<span class="tag bad">' + (carry ? 'From ' + esc(j.dueDate.slice(5)) + ' · Late' : 'Late') + '</span>';
+        else if (carry) tags += '<span class="tag warn">From ' + esc(j.dueDate.slice(5)) + '</span>';
         if (changed && !cancelled) tags += '<span class="tag warn">Updated</span>';
         var c = document.createElement('div');
         c.className = 'card job' + (done || cancelled ? ' done' : '') + (overdue ? ' overdue' : '') + (day === 'today' && !done && !cancelled ? ' tap' : '');
@@ -441,6 +466,7 @@
           '<div class="row"><div class="grow"><span class="plate">' + esc(j.plate) + '</span>' + tags + '</div>' +
           '<div class="muted">' + esc(j.dueTime || '') + '</div></div>' +
           '<div class="sub">' + esc(j.label) + '</div>' +
+          (!done && !cancelled && dl != null ? '<div class="kv cd" data-dl="' + dl + '" data-pt="' + (j.type === 'Post-trip' ? 1 : 0) + '">' + cdHtml(dl, j.type === 'Post-trip') + '</div>' : '') +
           '<div class="kv"><b>' + esc(j.type || 'Job') + '</b>' + (j.assignee && !grouped ? ' · ' + esc(j.assignee) : '') + '</div>' +
           (j.carAt ? '<div class="kv"><b>Car is at:</b> ' + esc(placeText(j.carAt)) + (j.parking ? ' · ' + esc(j.parking) : '') +
             (j.locationAt ? ' <span class="muted">(' + esc(ago(j.locationAt)) + ')</span>' : '') + navLink(j.carAt) + '</div>' : '') +
@@ -456,6 +482,7 @@
       });
     });
     store('rr_seen', seen);
+    tickCountdowns();
   }
 
   // ---------- CARS ----------
