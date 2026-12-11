@@ -354,7 +354,7 @@
   function enterHome() {
     $('hello').textContent = 'Hi ' + session.name;
     $('homeSub').textContent = session.role === 'owner' ? 'Owner — all jobs' : 'Your jobs';
-    $('doorsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
+    $('doorsBtn').style.display = (session.role === 'owner' || store('rr_canAny') === true) ? 'block' : 'none';
     loadDoorCars();
     show('s-home');
     loadVehicles();
@@ -525,6 +525,8 @@
   function loadDoorCars() {
     api('doorCars').then(function (r) {
       doorIds = r.ids || []; store('rr_doors', doorIds);
+      store('rr_canAny', !!r.canAny);   // owners + jockeys with all-cars access get the "Lock / unlock a car" list
+      $('doorsBtn').style.display = (session && (session.role === 'owner' || r.canAny)) ? 'block' : 'none';
       if (jobsCache && $('s-home').classList.contains('on')) renderJobs(jobsCache);
       if ($('s-car').classList.contains('on')) renderCars();
     }).catch(function () {});
