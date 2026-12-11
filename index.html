@@ -99,6 +99,21 @@
   .whereBtn { margin-top:8px; padding:12px 8px; font-size:16px; background:var(--card2); border-radius:12px; }
   .whereMap { display:block; width:100%; border-radius:12px; margin-top:8px; background:#000; }
   .whereInfo { font-size:14px; margin-top:6px; }
+  /* owner: active trips + kill / unkill (v1.11.0) */
+  .trip.late { border-color:var(--bad); }
+  .trip .top { display:flex; align-items:center; gap:8px; }
+  .trip .plate { font-size:20px; font-weight:800; letter-spacing:.03em; }
+  .trip .stat { margin-left:auto; font-size:13px; padding:5px 10px; }
+  .trip .tag.plat { margin-left:0; }
+  .killBtns button.kill { background:#3a1d22; color:var(--bad); }
+  .killBtns button.unkill { background:#163326; color:var(--ok); }
+  .killBox { margin-top:10px; padding:12px; border-radius:12px; background:var(--card2); }
+  .killBox input { margin:8px 0; text-transform:uppercase; }
+  .killBox .row2 { display:flex; gap:8px; }
+  .killBox .row2 button { flex:1; padding:12px 8px; font-size:16px; }
+  .killBox button.go { background:var(--bad); }
+  .killBox button.go.un { background:var(--ok); color:#000; }
+  .killBox button:disabled { opacity:.4; }
 </style>
 </head>
 <body>
@@ -124,12 +139,21 @@
   <div class="spacer"></div>
   <button id="newBtn">Start a check-in</button>
   <button class="secondary" id="doorsBtn" style="display:none;margin-top:10px">🔑 Lock / unlock a car</button>
+  <button class="secondary" id="tripsBtn" style="display:none;margin-top:10px">🚗 Active trips</button>
   <h2>Today</h2>
   <div id="todayList"><div class="sub">Loading…</div></div>
   <h2>Tomorrow</h2>
   <div id="tomorrowList"></div>
   <div class="spacer"></div>
   <div class="sub center" id="lastSync"></div>
+</div>
+
+<!-- ACTIVE TRIPS (owners only) -->
+<div class="screen" id="s-trips">
+  <div class="row"><button class="small secondary" data-back="s-home">‹ Back</button><div class="grow"></div><button class="small secondary" id="tripsRefresh">↻ Refresh</button></div>
+  <h1>Active trips</h1>
+  <div class="sub" id="tripsSub">Cars out with renters right now</div>
+  <div id="tripsList"><div class="sub">Loading…</div></div>
 </div>
 
 <!-- CAR PICKER -->
@@ -245,7 +269,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.5.0';
+  var VERSION = '1.5.0';   // server PAGE_VERSION (page build v1.11.0: owner Active trips + kill/unkill)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -355,6 +379,7 @@
     $('hello').textContent = 'Hi ' + session.name;
     $('homeSub').textContent = session.role === 'owner' ? 'Owner — all jobs' : 'Your jobs';
     $('doorsBtn').style.display = (session.role === 'owner' || store('rr_canAny') === true) ? 'block' : 'none';
+    $('tripsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
     loadDoorCars();
     show('s-home');
     loadVehicles();
@@ -522,6 +547,112 @@
   // ---------- DOORS (MooveTrax lock / unlock) ----------
   var doorsMode = false, doorIds = store('rr_doors') || [];
   function hasDoors(id) { return doorIds.indexOf(id) >= 0; }
+  // ---------- ACTIVE TRIPS + KILL / UNKILL (owners only, v1.11.0) ----------
+  var tripsSkew = 0, tripsData = null;
+  $('tripsBtn').onclick = function () { show('s-trips'); loadTrips(); };
+  $('tripsRefresh').onclick = function () { loadTrips(); };
+  function nowMs() { return Date.now() + tripsSkew; }
+  function durTxt(ms) {
+    var m = Math.floor(ms / 60000), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mi = m % 60;
+    return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + mi + 'm' : mi + 'm';
+  }
+  function dayTxt(ymd, time) {
+    var p = String(ymd || '').split('-');
+    var mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(p[1]) - 1] || '';
+    return (mon ? mon + ' ' + Number(p[2]) : ymd) + (time ? ' ' + time : '');
+  }
+  function statHtml(endMs) {
+    var left = endMs - nowMs();
+    if (left < 0) return '<span class="tag bad stat">LATE ' + durTxt(-left) + '</span>';
+    return '<span class="tag ok stat">ON TIME</span>';
+  }
+  function tickTrips() {
+    document.querySelectorAll('#tripsList .trip[data-end]').forEach(function (c) {
+      var end = Number(c.getAttribute('data-end')), late = end < nowMs();
+      c.classList.toggle('late', late);
+      c.querySelector('.statWrap').innerHTML = statHtml(end);
+      var due = c.querySelector('.due');
+      if (due) { due.className = 'due sub' + (late ? ' bad' : ''); due.textContent = late ? 'Return time passed ' + durTxt(nowMs() - end) + ' ago — not extended' : 'Due back in ' + durTxt(end - nowMs()); }
+    });
+  }
+  setInterval(tickTrips, 30000);
+  function loadTrips() {
+    if (!session || session.role !== 'owner') return;
+    if (!tripsData) $('tripsList').innerHTML = '<div class="sub">Loading…</div>';
+    api('activeTrips').then(function (r) {
+      tripsSkew = (r.now || Date.now()) - Date.now(); tripsData = r; renderTrips(r);
+    }).catch(function (e) { $('tripsList').innerHTML = '<div class="card bad">' + esc(e.message) + '</div>'; });
+  }
+  function renderTrips(r) {
+    var list = $('tripsList'); list.innerHTML = '';
+    var late = r.trips.filter(function (t) { return t.endMs < nowMs(); }).length;
+    $('tripsSub').textContent = r.trips.length + ' out with renters' + (late ? ' · ' + late + ' late' : ' · all on time');
+    if (!r.trips.length) { list.innerHTML = '<div class="sub">No cars out on trips right now.</div>'; return; }
+    r.trips.forEach(function (t) {
+      var c = document.createElement('div');
+      c.className = 'card trip';
+      c.setAttribute('data-end', t.endMs);
+      c.innerHTML = '<div class="top"><span class="plate">' + esc(t.plate) + '</span>' +
+        (t.platform ? '<span class="tag plat">' + esc(t.platform) + '</span>' : '') + '<span class="statWrap"></span></div>' +
+        (t.label ? '<div class="sub">' + esc(t.label) + '</div>' : '') +
+        '<div class="kv"><b>Renter</b> ' + esc(t.renter) + '</div>' +
+        '<div class="kv"><b>Trip</b> ' + esc(dayTxt(t.start, t.startTime)) + ' → ' + esc(dayTxt(t.end, t.endTime)) + '</div>' +
+        '<div class="due sub"></div><div class="killState"></div>';
+      list.appendChild(c);
+      drawKillState(c, t);
+      if (t.canKill) c.appendChild(killRow(t, c));
+      else { var n = document.createElement('div'); n.className = 'sub'; n.style.marginTop = '8px'; n.textContent = 'No MooveTrax on this car — kill isn’t available here.'; c.appendChild(n); }
+    });
+    tickTrips();
+  }
+  function drawKillState(c, t) {
+    var el = c.querySelector('.killState');
+    el.innerHTML = t.lastKill === 'kill'
+      ? '<div class="kv"><span class="tag bad" style="margin-left:0">⛔ KILLED</span> <span class="sub">kill sent ' + esc(t.lastKillAt.replace('T', ' ').slice(0, 16)) + (t.lastKillBy ? ' by ' + esc(t.lastKillBy) : '') + '</span></div>'
+      : '';
+  }
+  function killRow(t, card) {
+    var w = document.createElement('div');
+    w.innerHTML = '<div class="doors killBtns"><button class="kill" data-cmd="kill">⛔ Kill</button><button class="unkill" data-cmd="unkill">✅ Unkill</button></div>' +
+      '<div class="killBox" style="display:none"></div><div class="doorMsg sub"></div>';
+    var box = w.querySelector('.killBox'), msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('.killBtns button');
+    var code = norm(t.plate).slice(-3);
+    Array.prototype.forEach.call(btns, function (b) {
+      b.onclick = function () {
+        var cmd = b.getAttribute('data-cmd'), kill = cmd === 'kill';
+        msg.textContent = ''; msg.className = 'doorMsg sub';
+        box.style.display = 'block';
+        box.innerHTML = '<b>' + (kill ? '⛔ Kill ' : '✅ Unkill ') + esc(t.plate) + '?</b><div class="sub">' +
+          (kill ? 'Renter: ' + esc(t.renter) + '. Kill is only sent if the car isn’t moving.' : 'Lets the car start again.') +
+          ' Type <b>' + esc(code) + '</b> (last 3 of the plate) to confirm.</div>' +
+          '<input class="text" maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="' + esc(code) + '">' +
+          '<div class="row2"><button class="secondary cancel">Cancel</button><button class="go' + (kill ? '' : ' un') + '" disabled>' + (kill ? 'Kill car' : 'Unkill car') + '</button></div>';
+        var inp = box.querySelector('input'), go = box.querySelector('.go');
+        inp.oninput = function () { go.disabled = norm(inp.value) !== code; };
+        box.querySelector('.cancel').onclick = function () { box.style.display = 'none'; box.innerHTML = ''; };
+        go.onclick = function () {
+          if (go.disabled) return;
+          box.style.display = 'none'; box.innerHTML = '';
+          Array.prototype.forEach.call(btns, function (x) { x.disabled = true; });
+          msg.className = 'doorMsg sub'; msg.textContent = 'Sending ' + cmd + '…';
+          api('door', { vehicleId: t.vehicleId, cmd: cmd }).then(function () {
+            Array.prototype.forEach.call(btns, function (x) { x.disabled = false; });
+            msg.className = 'doorMsg ok';
+            msg.textContent = (kill ? '⛔ Kill' : '✅ Unkill') + ' sent to ' + t.plate + '. Check MooveTrax to confirm it took.';
+            t.lastKill = cmd; t.lastKillAt = new Date().toLocaleString('sv-SE').slice(0, 16); t.lastKillBy = session.name;
+            drawKillState(card, t);
+          }).catch(function (e) {
+            Array.prototype.forEach.call(btns, function (x) { x.disabled = false; });
+            msg.className = 'doorMsg bad';
+            msg.textContent = e.server ? e.message : 'No answer from the server (' + e.message + '). The ' + cmd + ' may still have gone through — check MooveTrax before trying again.';
+          });
+        };
+        inp.focus();
+      };
+    });
+    return w;
+  }
+
   function loadDoorCars() {
     api('doorCars').then(function (r) {
       doorIds = r.ids || []; store('rr_doors', doorIds);
