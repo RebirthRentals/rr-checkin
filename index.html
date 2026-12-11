@@ -534,7 +534,7 @@
   function doorRow(vehicleId, plate) {
     var w = document.createElement('div');
     w.className = 'doorsWrap';
-    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button></div><div class="doorMsg sub"></div>' +
+    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button><button data-cmd="honk">📣 Honk</button></div><div class="doorMsg sub"></div>' +
       '<button class="whereBtn">📍 Where’s the car?</button><div class="whereBox"></div>';
     var msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('.doors button');
     var wb = w.querySelector('.whereBtn');
@@ -579,20 +579,21 @@
     function say(text, cls) { msg.className = 'doorMsg ' + (cls || 'sub'); msg.textContent = text; }
     busy(true);
     function go(pos) {
-      var t0 = Date.now(), word = cmd === 'unlock' ? 'unlock' : 'lock';
+      var t0 = Date.now(), word = cmd;
       say('Sending ' + word + '…');
       // on a weak cell signal the answer can take a while — show that we're still waiting instead of looking stuck
       var tick = setInterval(function () { say('Still waiting for an answer… ' + Math.round((Date.now() - t0) / 1000) + ' s'); }, 3000);
       api('door', Object.assign({ vehicleId: vehicleId, cmd: cmd }, pos || {})).then(function () {
         clearInterval(tick); busy(false);
-        say((cmd === 'unlock' ? '🔓 Unlock' : '🔒 Lock') + ' sent to ' + plate + ' — give it a few seconds. If nothing happens, try once more.', 'ok');
+        say(cmd === 'honk' ? '📣 Honk sent to ' + plate + ' — the horn sounds 5 times in a few seconds. Listen for it.'
+          : (cmd === 'unlock' ? '🔓 Unlock' : '🔒 Lock') + ' sent to ' + plate + ' — give it a few seconds. If nothing happens, try once more.', 'ok');
       }).catch(function (e) {
         clearInterval(tick); busy(false);
         // A slow answer doesn't mean the command failed — MooveTrax may already have done it. Don't invite a blind retry.
         say(e.server ? e.message : 'No answer from the server (' + e.message + '). The ' + cmd + ' may still have gone through — check the car before trying again.', 'bad');
       });
     }
-    if (cmd !== 'unlock' || !navigator.geolocation) return go(null);
+    if (cmd === 'lock' || !navigator.geolocation) return go(null);      // unlock + honk send the phone's location (jockeys must be near the car)
     say('Checking your location…');
     navigator.geolocation.getCurrentPosition(function (p) {
       go({ lat: +p.coords.latitude.toFixed(6), lng: +p.coords.longitude.toFixed(6), acc: Math.round(p.coords.accuracy) });
