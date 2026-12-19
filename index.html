@@ -78,6 +78,16 @@
   #camTop .camRight button { width:auto; padding:8px 12px; font-size:14px; background:#000a; border-radius:999px; white-space:nowrap; }
   #camTop .camRight button.on { background:var(--warn); color:#000; }
   #torchBtn { display:none; }
+  /* lens 0.5x / 1x (v1.12.0) */
+  #lensBar { position:absolute; left:50%; transform:translateX(-50%); bottom:calc(112px + env(safe-area-inset-bottom)); display:flex; gap:6px; background:#0008; padding:4px; border-radius:999px; z-index:2; }
+  #lensBar button { width:auto; min-width:46px; height:38px; padding:0 10px; font-size:14px; font-weight:700; background:transparent; color:#fff; border-radius:999px; }
+  #lensBar button.on { background:#fff3; color:var(--warn); }
+  #cam.night #lensBar, #cam.odo #lensBar { display:none; }
+  #lensMsg { display:none; position:absolute; left:16px; right:16px; bottom:calc(160px + env(safe-area-inset-bottom)); text-align:center; font-size:14px; }
+  #cam.lensnative #video { visibility:hidden; }
+  #cam.lensnative #lensPanel { display:block; }
+  #lensPanel { display:none; position:absolute; left:20px; right:20px; top:38%; transform:translateY(-50%); text-align:center; color:var(--text); font-size:17px; line-height:1.45; }
+  #lensPanel .big { font-size:40px; margin-bottom:8px; }
   #nightPanel { display:none; position:absolute; left:20px; right:20px; top:38%; transform:translateY(-50%); text-align:center; color:var(--text); font-size:17px; line-height:1.45; }
   #nightPanel .big { font-size:40px; margin-bottom:8px; }
   #cam.night #video { visibility:hidden; }
@@ -254,6 +264,9 @@
     <div class="camRight"><div class="pill" id="upCount">0 / 0 uploaded</div><button id="nightBtn">🌙 Night / flash</button><button id="torchBtn">🔦 Light</button></div>
   </div>
   <div id="nightPanel"><div class="big">🌙</div><b>Night mode</b><br>Each tap of the white button opens the iPhone camera. Tap ⚡ there to turn the flash on (or let Night mode do it). Damage and Done work as usual.</div>
+  <div id="lensPanel"><div class="big">📐</div><b>0.5× wide</b><br>Each tap of the white button opens the phone camera — tap <b>0.5</b> there. Tap <b>1×</b> below to go back to the in-page camera.</div>
+  <div class="pill" id="lensMsg"></div>
+  <div id="lensBar"><button id="lensHalf">0.5×</button><button id="lensOne">1×</button></div>
   <div id="camBottom">
     <button id="dmgBtn">Damage</button>
     <button id="shutter" aria-label="Take photo"></button>
@@ -269,7 +282,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.5.0';   // server PAGE_VERSION (page build v1.11.0: owner Active trips + kill/unkill)
+  var VERSION = '1.6.0';   // server PAGE_VERSION (page build v1.12.0: 0.5x / 1x lens toggle)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -800,16 +813,83 @@
     torchOn = false; $('torchBtn').style.display = 'none'; $('torchBtn').classList.remove('on');
     if (nightMode) { $('lowres').style.display = 'none'; $('cam').classList.add('on'); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { useNative(); return; }
-    var want = { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false };
-    navigator.mediaDevices.getUserMedia(want).then(function (s) {
+    $('cam').classList.remove('lensnative'); lensNative = false; lensMsg('');
+    startStream(null).then(function () { if (lensWide) return applyWide(); })
+      .catch(function () { closeCamera(); useNative(); });
+  }
+  // ---------- LENS 0.5x / 1x (v1.12.0) ----------
+  // Works on every phone, best method first:
+  //  1. zoom below 1x on the current camera (many Android phones in Chrome)
+  //  2. the phone's ultra-wide camera by name (iPhone 11 and newer: "Back Ultra Wide Camera")
+  //  3. otherwise each tap opens the phone's own camera, where the person picks 0.5 (any phone)
+  // The odometer always uses the phone's own camera and night mode opens it anyway, so 0.5x is walkaround/damage only.
+  var lensWide = store('rr_lens') === '0.5', lensNative = false, lensToken = 0;
+  function lensMsg(t) { $('lensMsg').textContent = t; $('lensMsg').style.display = t ? 'block' : 'none'; }
+  function lensUi() { $('lensHalf').classList.toggle('on', lensWide); $('lensOne').classList.toggle('on', !lensWide); }
+  function startStream(deviceId) {
+    var token = ++lensToken;
+    var v0 = { width: { ideal: 1920 }, height: { ideal: 1440 } };
+    if (deviceId) v0.deviceId = { exact: deviceId }; else v0.facingMode = { ideal: 'environment' };
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    return navigator.mediaDevices.getUserMedia({ video: v0, audio: false }).then(function (s) {
+      if (token !== lensToken) { s.getTracks().forEach(function (t) { t.stop(); }); throw new Error('stale'); }
       stream = s; var v = $('video'); v.srcObject = s; $('cam').classList.add('on');
+      torchOn = false; $('torchBtn').classList.remove('on'); $('torchBtn').style.display = 'none';
       return v.play().then(function () {
         setTimeout(function () { $('lowres').style.display = v.videoWidth && Math.max(v.videoWidth, v.videoHeight) < 1280 ? 'block' : 'none'; }, 800);
         // a steady light (torch) where the phone allows it from a web page — shown only if supported
         try { var t = s.getVideoTracks()[0], caps = t && t.getCapabilities ? t.getCapabilities() : {}; if (caps.torch) $('torchBtn').style.display = 'block'; } catch (e) {}
       });
-    }).catch(function () { closeCamera(); useNative(); });
+    });
   }
+  function trackOf() { return stream && stream.getVideoTracks()[0]; }
+  function applyWide() {
+    var t = trackOf(), caps = {};
+    try { caps = t && t.getCapabilities ? t.getCapabilities() : {}; } catch (e) {}
+    // 1. zoom below 1x
+    if (caps.zoom && typeof caps.zoom.min === 'number' && caps.zoom.min < 1) {
+      return t.applyConstraints({ advanced: [{ zoom: Math.max(caps.zoom.min, 0.5) }] }).catch(function () { return findUltraWide(); });
+    }
+    return findUltraWide();
+  }
+  function findUltraWide() {
+    if (!navigator.mediaDevices.enumerateDevices) { goNativeWide(); return; }
+    return navigator.mediaDevices.enumerateDevices().then(function (list) {
+      var uw = list.filter(function (d) {
+        return d.kind === 'videoinput' && /ultra/i.test(d.label || '') && !/front|user|selfie|delant|avant/i.test(d.label || '');
+      })[0];
+      if (!uw) { goNativeWide(); return; }
+      var cur = trackOf() && trackOf().getSettings ? trackOf().getSettings().deviceId : '';
+      if (cur === uw.deviceId) return;
+      return startStream(uw.deviceId).then(function () {
+        // too low resolution for sharp photos? use the phone camera instead
+        return new Promise(function (r) { setTimeout(r, 900); }).then(function () {
+          var v = $('video');
+          if (lensWide && v.videoWidth && Math.max(v.videoWidth, v.videoHeight) < 1280) goNativeWide();
+        });
+      }).catch(function (e) { if (e && e.message === 'stale') return; goNativeWide(); });
+    });
+  }
+  function goNativeWide() {
+    if (!lensWide) return;
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    lensNative = true; $('cam').classList.add('lensnative'); $('lowres').style.display = 'none'; $('torchBtn').style.display = 'none';
+  }
+  function setLens(wide) {
+    if (wide === lensWide && !(wide === false && lensNative)) { lensUi(); return; }
+    lensWide = wide; store('rr_lens', wide ? '0.5' : '1'); lensUi(); lensMsg('');
+    if (!current || nightMode || odoMode || !$('cam').classList.contains('on')) return;
+    $('cam').classList.remove('lensnative'); lensNative = false;
+    if (wide) {
+      // already running: try zoom / ultra-wide on the current stream; start one if none (coming back from native)
+      (stream ? Promise.resolve() : startStream(null)).then(applyWide).catch(function () { goNativeWide(); });
+    } else {
+      startStream(null).catch(function () { closeCamera(); useNative(); });
+    }
+  }
+  $('lensHalf').onclick = function () { setLens(true); };
+  $('lensOne').onclick = function () { setLens(false); };
+  lensUi();
   $('nightBtn').onclick = function () {
     if (!current) return;
     var m = odoMode ? 'odo' : 'walk', dmg = damageMode;
@@ -828,7 +908,7 @@
     $('startErr').textContent = 'The in-page camera isn’t available — using the iPhone camera, one photo at a time.';
     $('nativeInput').click();
   }
-  function closeCamera() { if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; $('cam').classList.remove('on'); }
+  function closeCamera() { lensToken++; lensNative = false; $('cam').classList.remove('lensnative'); if (stream) stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; $('cam').classList.remove('on'); }
   $('dmgBtn').onclick = function () {
     if (odoMode) return;
     damageMode = !damageMode;
@@ -854,7 +934,7 @@
     renderPending();
   }
   $('shutter').onclick = function () {
-    if (nightMode) { $('nativeInput').click(); return; }
+    if (nightMode || lensNative) { $('nativeInput').click(); return; }
     var v = $('video'); if (!v.videoWidth) return;
     $('flash').style.opacity = .7; setTimeout(function () { $('flash').style.opacity = 0; }, 80);
     addShot(toJpeg(v, v.videoWidth, v.videoHeight, odoMode));
@@ -862,7 +942,7 @@
   $('nativeInput').onchange = function (ev) {
     var f = ev.target.files && ev.target.files[0]; if (!f || !current) return;
     var img = new Image(), url = URL.createObjectURL(f);
-    img.onload = function () { var wasOdo = odoMode; addShot(toJpeg(img, img.naturalWidth, img.naturalHeight, odoMode)); URL.revokeObjectURL(url); if (!stream && !wasOdo && !nightMode) toFinish(); };
+    img.onload = function () { var wasOdo = odoMode; addShot(toJpeg(img, img.naturalWidth, img.naturalHeight, odoMode)); URL.revokeObjectURL(url); if (!stream && !wasOdo && !nightMode && !lensNative) toFinish(); };
     img.src = url; ev.target.value = '';
   };
   function toJpeg(src, w, h, isOdo) {
