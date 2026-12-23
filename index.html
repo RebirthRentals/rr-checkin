@@ -150,6 +150,7 @@
   <button id="newBtn">Start a check-in</button>
   <button class="secondary" id="doorsBtn" style="display:none;margin-top:10px">🔑 Lock / unlock a car</button>
   <button class="secondary" id="tripsBtn" style="display:none;margin-top:10px">🚗 Active trips</button>
+  <button class="secondary" id="docsBtn" style="display:none;margin-top:10px">📄 Upload a document</button>
   <h2>Today</h2>
   <div id="todayList"><div class="sub">Loading…</div></div>
   <h2>Tomorrow</h2>
@@ -164,6 +165,27 @@
   <h1>Active trips</h1>
   <div class="sub" id="tripsSub">Cars out with renters right now</div>
   <div id="tripsList"><div class="sub">Loading…</div></div>
+</div>
+
+<!-- DOCUMENT UPLOAD (owners only) -->
+<div class="screen" id="s-docs">
+  <div class="row"><button class="small secondary" id="docBack">‹ Back</button><div class="grow"></div></div>
+  <h1>Upload a document</h1>
+  <div class="sub">Repairs, tickets, registrations, anything for the fleet. Claude reads it, finds the car and files it. You don’t need to pick a car.</div>
+  <div class="spacer"></div>
+  <button id="docCamBtn">📷 Take a photo</button>
+  <button class="secondary" id="docPickBtn" style="margin-top:10px">🖼 Choose photos or PDFs</button>
+  <div id="docList"></div>
+  <div id="docSplit" style="display:none">
+    <h2>These photos are</h2>
+    <div class="types"><button data-split="no" class="sel">Pages of one document<small>Saved together as one PDF</small></button>
+    <button data-split="yes">Separate documents<small>Each photo is filed on its own</small></button></div>
+  </div>
+  <h2>Note</h2>
+  <textarea id="docNote" maxlength="500" placeholder="Optional. Add the plate here if it isn’t on the document."></textarea>
+  <div class="spacer"></div>
+  <button id="docSend" disabled>Send</button>
+  <div class="err" id="docErr"></div>
 </div>
 
 <!-- CAR PICKER -->
@@ -278,11 +300,13 @@
 <input id="libInput" type="file" accept="image/*">
 <input id="libMulti" type="file" accept="image/*" multiple>
 <input id="libMany" type="file" accept="image/*" multiple>
+<input id="docCam" type="file" accept="image/*" capture="environment">
+<input id="docPick" type="file" accept="image/*,application/pdf" multiple>
 
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.6.0';   // server PAGE_VERSION (page build v1.12.0: 0.5x / 1x lens toggle)
+  var VERSION = '1.7.0';   // server PAGE_VERSION (page build v1.13.0: owners' document upload)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -314,7 +338,7 @@
 
   function api(op, data) {
     var body = Object.assign({ op: op, token: session && session.token }, data || {});
-    var ms = op === 'photo' ? 90000 : (op === 'door' || op === 'where') ? 90000 : 25000, ctl = window.AbortController ? new AbortController() : null;
+    var ms = op === 'doc' ? 180000 : op === 'photo' ? 90000 : (op === 'door' || op === 'where') ? 90000 : 25000, ctl = window.AbortController ? new AbortController() : null;
     var timer = setTimeout(function () { if (ctl) ctl.abort(); }, ms);
     var req = fetch(ENDPOINT, { method: 'POST', body: JSON.stringify(body), redirect: 'follow', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { return r.text(); })
@@ -393,6 +417,7 @@
     $('homeSub').textContent = session.role === 'owner' ? 'Owner — all jobs' : 'Your jobs';
     $('doorsBtn').style.display = (session.role === 'owner' || store('rr_canAny') === true) ? 'block' : 'none';
     $('tripsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
+    $('docsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
     loadDoorCars();
     show('s-home');
     loadVehicles();
@@ -1239,6 +1264,121 @@
     return null;
   }
 
+  // ---------- DOCUMENT UPLOAD (owners only; the server refuses anyone else) ----------
+  // One upload = one document. Photos are joined into one PDF on the phone; PDFs are sent as they are.
+  var DOC_EDGE = 2200, DOC_QUALITY = 0.82, DOC_MAX = 20 * 1024 * 1024;
+  var doc = null;   // {pages:[{dataUrl,thumb,w,h}], pdfs:[{name,dataUrl}], split, reading}
+  $('docsBtn').onclick = function () {
+    doc = { pages: [], pdfs: [], split: false, reading: 0 };
+    $('docNote').value = ''; $('docErr').textContent = ''; renderDoc(); show('s-docs');
+  };
+  $('docBack').onclick = function () { doc = null; show('s-home'); };
+  $('docCamBtn').onclick = function () { $('docErr').textContent = ''; $('docCam').click(); };
+  $('docPickBtn').onclick = function () { $('docErr').textContent = ''; $('docPick').click(); };
+  $('docCam').onchange = $('docPick').onchange = function (ev) {
+    var files = Array.prototype.slice.call(ev.target.files || []); ev.target.value = '';
+    if (!doc || !files.length) return;
+    var mine = doc, i = 0;
+    mine.reading += files.length; renderDoc();
+    (function next() {      // one at a time so the phone doesn't run out of memory
+      if (doc !== mine || i >= files.length) return;
+      var f = files[i++];
+      readDocFile(f).then(function (x) { if (x.pdf) mine.pdfs.push(x); else mine.pages.push(x); }, function (e) { if (doc === mine) $('docErr').textContent = e.message; })
+        .then(function () { mine.reading--; if (doc === mine) { renderDoc(); next(); } });
+    })();
+  };
+  function readDocFile(f) {
+    return new Promise(function (res, rej) {
+      if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')) {
+        if (f.size > DOC_MAX) return rej(new Error('“' + f.name + '” is over 20 MB, so it was skipped'));
+        var fr = new FileReader();
+        fr.onload = function () { res({ pdf: true, name: f.name || 'Document.pdf', dataUrl: 'data:application/pdf;base64,' + String(fr.result).split(',')[1] }); };
+        fr.onerror = function () { rej(new Error('Couldn’t open “' + f.name + '”')); };
+        fr.readAsDataURL(f); return;
+      }
+      var img = new Image(), url = URL.createObjectURL(f);
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight, k = Math.min(1, DOC_EDGE / Math.max(w, h));
+        var c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        var t = document.createElement('canvas'), side = Math.min(c.width, c.height); t.width = t.height = 112;
+        t.getContext('2d').drawImage(c, (c.width - side) / 2, 0, side, side, 0, 0, 112, 112);
+        res({ dataUrl: c.toDataURL('image/jpeg', DOC_QUALITY), thumb: t.toDataURL('image/jpeg', 0.6), w: c.width, h: c.height });
+        c.width = c.height = 1;
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('One file couldn’t be opened and was skipped')); };
+      img.src = url;
+    });
+  }
+  function docCount() { return doc.pdfs.length + (doc.split ? doc.pages.length : doc.pages.length ? 1 : 0); }
+  function renderDoc() {
+    if (!doc) return;
+    var html = '';
+    if (doc.pages.length) html += '<div class="card"><b>' + doc.pages.length + ' photo' + (doc.pages.length === 1 ? '' : 's') + '</b><div class="thumbs">' +
+      doc.pages.map(function (p) { return '<img src="' + p.thumb + '">'; }).join('') + '</div></div>';
+    doc.pdfs.forEach(function (p) { html += '<div class="card">📄 ' + esc(p.name) + '</div>'; });
+    if (doc.pages.length || doc.pdfs.length) html += '<button class="small secondary" id="docClear">Clear and start over</button>';
+    if (doc.reading) html += '<div class="sub" style="margin-top:8px">Reading files… ' + doc.reading + ' left</div>';
+    $('docList').innerHTML = html;
+    if ($('docClear')) $('docClear').onclick = function () { doc.pages = []; doc.pdfs = []; doc.split = false; $('docErr').textContent = ''; renderDoc(); };
+    $('docCamBtn').textContent = doc.pages.length ? '📷 Add another page' : '📷 Take a photo';
+    $('docSplit').style.display = doc.pages.length > 1 ? 'block' : 'none';
+    Array.prototype.forEach.call($('docSplit').querySelectorAll('[data-split]'), function (b) {
+      b.classList.toggle('sel', (b.getAttribute('data-split') === 'yes') === doc.split);
+      b.onclick = function () { doc.split = b.getAttribute('data-split') === 'yes'; renderDoc(); };
+    });
+    var n = docCount();
+    $('docSend').disabled = !n || doc.reading > 0;
+    $('docSend').textContent = doc.reading ? 'Reading files…' : !n ? 'Add a photo or PDF first' : 'Send ' + (n === 1 ? 'document' : n + ' documents');
+  }
+  $('docSend').onclick = function () {
+    if (!doc || doc.reading || !docCount()) return;
+    var d = doc, note = $('docNote').value.trim(), out = [];
+    try {
+      if (d.pages.length) (d.split ? d.pages.map(function (p) { return [p]; }) : [d.pages]).forEach(function (pp) {
+        out.push({ name: '', pages: pp.length, dataUrl: pagesToPdf(pp) });
+      });
+    } catch (e) { $('docErr').textContent = 'Couldn’t put the pages together. Try fewer photos at once.'; return; }
+    d.pdfs.forEach(function (p) { out.push({ name: p.name, pages: '', dataUrl: p.dataUrl }); });
+    if (out.some(function (x) { return x.dataUrl.length > 27.5 * 1024 * 1024; })) { $('docErr').textContent = 'That document is over 20 MB. Send it in smaller parts.'; return; }
+    doc = null;
+    out.forEach(function (x, i) {
+      var id = (Date.now().toString(36) + i.toString(36) + Math.random().toString(36).slice(2, 10) + '0000').slice(0, 20);
+      enqueue({ op: 'doc', docId: id, name: x.name, pages: x.pages, note: note, dataUrl: x.dataUrl });
+    });
+    $('doneTitle').textContent = out.length === 1 ? 'Document sent' : out.length + ' documents sent';
+    $('doneSub').textContent = 'Claude files ' + (out.length === 1 ? 'it' : 'them') + ' within about an hour, 7 AM to 11 PM. Keep this page open until the upload finishes.';
+    $('refreshNote').innerHTML = ''; show('s-done'); renderPending();
+  };
+  // Minimal PDF: one JPEG per page, 612 pt wide (letter width)
+  function pagesToPdf(pages) {
+    var parts = [], len = 0, xref = [];
+    function add(x) {
+      var u; if (typeof x === 'string') { u = new Uint8Array(x.length); for (var i = 0; i < x.length; i++) u[i] = x.charCodeAt(i) & 255; } else u = x;
+      parts.push(u); len += u.length;
+    }
+    function obj(n, body) { xref[n] = len; add(n + ' 0 obj\n' + body + '\nendobj\n'); }
+    add('%PDF-1.4\n');
+    obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+    obj(2, '<< /Type /Pages /Count ' + pages.length + ' /Kids [' + pages.map(function (p, i) { return (3 + i * 3) + ' 0 R'; }).join(' ') + '] >>');
+    pages.forEach(function (p, i) {
+      var n = 3 + i * 3, W = 612, H = Math.round(612 * p.h / p.w * 100) / 100;
+      var bin = atob(p.dataUrl.split(',')[1]), draw = 'q ' + W + ' 0 0 ' + H + ' 0 0 cm /I Do Q';
+      obj(n, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + W + ' ' + H + '] /Resources << /XObject << /I ' + (n + 2) + ' 0 R >> >> /Contents ' + (n + 1) + ' 0 R >>');
+      obj(n + 1, '<< /Length ' + draw.length + ' >>\nstream\n' + draw + '\nendstream');
+      xref[n + 2] = len;
+      add((n + 2) + ' 0 obj\n<< /Type /XObject /Subtype /Image /Width ' + p.w + ' /Height ' + p.h + ' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ' + bin.length + ' >>\nstream\n');
+      add(bin); add('\nendstream\nendobj\n');
+    });
+    var start = len, size = 3 + pages.length * 3, x = 'xref\n0 ' + size + '\n0000000000 65535 f \n';
+    for (var k = 1; k < size; k++) x += ('0000000000' + xref[k]).slice(-10) + ' 00000 n \n';
+    add(x + 'trailer\n<< /Size ' + size + ' /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF');
+    var all = new Uint8Array(len), o = 0; parts.forEach(function (u) { all.set(u, o); o += u.length; });
+    var s = ''; for (var j = 0; j < all.length; j += 32766) s += btoa(String.fromCharCode.apply(null, all.subarray(j, j + 32766)));
+    return 'data:application/pdf;base64,' + s;
+  }
+
   // ---------- UPLOAD QUEUE (saved on the phone until it reaches Drive) ----------
   var db = null, queue = [], active = 0, stats = {}, memOnly = false;
   function openDb() {
@@ -1271,7 +1411,7 @@
     if (item.op === 'photo') { var s = stats[item.checkinId] = stats[item.checkinId] || { total: 0, done: 0 }; s.total++; }
     updateCounter(); pump();
   }
-  function pendingCount() { return queue.filter(function (q) { return q.op === 'photo'; }).length; }
+  function pendingCount() { return queue.filter(function (q) { return q.op === 'photo' || q.op === 'doc'; }).length; }
   function pump() {
     if (!session) return;
     var now = Date.now();
@@ -1290,7 +1430,7 @@
       if (item.op === 'photo') { var s = stats[item.checkinId]; if (s) s.done++; }
     }).catch(function (e) {
       item.busy = false; item.tries++;
-      var permanent = e.server && /not an image|not found|unknown request/i.test(e.message);
+      var permanent = e.server && /not an image|not a document|not found|unknown request/i.test(e.message);
       if (permanent && item.tries >= 3) { done(item); return; }
       item.next = Date.now() + Math.min(60000, 1500 * Math.pow(2, Math.min(item.tries, 5)));
       dbPut(Object.assign({}, item, { busy: false }));
@@ -1299,9 +1439,10 @@
   function done(item) { queue = queue.filter(function (q) { return q !== item; }); dbDel(item.k); }
   function renderPending() {
     var n = pendingCount();
-    var html = n ? '<div class="banner">' + n + ' photo' + (n === 1 ? '' : 's') + ' still uploading — keep this page open</div>' : '';
+    var docs = queue.filter(function (q) { return q.op === 'doc'; }).length, word = !docs ? ' photo' : docs === n ? ' document' : ' file';
+    var html = n ? '<div class="banner">' + n + word + (n === 1 ? '' : 's') + ' still uploading — keep this page open</div>' : '';
     $('pendingBanner').innerHTML = html;
-    $('doneBanner').innerHTML = n ? html : '<div class="banner ok">All photos uploaded ✓</div>';
+    $('doneBanner').innerHTML = n ? html : '<div class="banner ok">Everything uploaded ✓</div>';
   }
   window.addEventListener('beforeunload', function (e) { if (pendingCount()) { e.preventDefault(); e.returnValue = ''; } });
   window.addEventListener('online', pump);
