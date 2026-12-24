@@ -306,7 +306,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.7.0';   // server PAGE_VERSION (page build v1.13.0: owners' document upload)
+  var VERSION = '1.7.0';   // server PAGE_VERSION (page build v1.14.0: owners kill / unkill any MooveTrax car)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -416,6 +416,7 @@
     $('hello').textContent = 'Hi ' + session.name;
     $('homeSub').textContent = session.role === 'owner' ? 'Owner — all jobs' : 'Your jobs';
     $('doorsBtn').style.display = (session.role === 'owner' || store('rr_canAny') === true) ? 'block' : 'none';
+    $('doorsBtn').textContent = isOwner() ? '🔑 Lock, unlock or kill a car' : '🔑 Lock / unlock a car';
     $('tripsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
     $('docsBtn').style.display = session.role === 'owner' ? 'block' : 'none';
     loadDoorCars();
@@ -550,7 +551,7 @@
 
   // ---------- CARS ----------
   var vehicles = store('rr_vehicles') || [];
-  function loadVehicles() { api('vehicles').then(function (v) { vehicles = v; store('rr_vehicles', v); renderCars(); }).catch(function () {}); }
+  function loadVehicles() { api('vehicles').then(function (v) { vehicles = v; store('rr_vehicles', v); if (!killOpen()) renderCars(); }).catch(function () {}); }
   function renderCars() {
     var q = norm($('carSearch').value), el = $('carList');
     el.innerHTML = '';
@@ -567,7 +568,10 @@
         (hitOld ? '<span class="tag">' + (hitOld === v.pendingPlate ? 'new plate ' : 'was ') + esc(hitOld) + '</span>' : '') +
         (v.onHold ? '<span class="tag warn">On hold</span>' : '') +
         '<div class="sub">' + esc(v.label) + '</div>';
-      if (doorsMode) c.appendChild(doorRow(v.id, v.plate));
+      if (doorsMode) {
+        c.appendChild(doorRow(v.id, v.plate));
+        if (isOwner()) c.appendChild(killRow({ vehicleId: v.id, plate: v.plate, label: v.label, checkTrip: true }, null));
+      }
       else c.onclick = function () { pickCar(v, null); };
       el.appendChild(c);
     });
@@ -578,13 +582,15 @@
   $('doorsBtn').onclick = function () { setDoorsMode(true); $('carSearch').value = ''; renderCars(); show('s-car'); loadVehicles(); loadDoorCars(); };
   function setDoorsMode(on) {
     doorsMode = on;
-    $('carTitle').textContent = on ? 'Lock / unlock' : 'Which car?';
-    $('carSub').textContent = on ? 'Cars with remote lock · type part of the plate, make or model' : 'Type part of the plate, make or model';
+    $('carTitle').textContent = on ? (isOwner() ? 'Lock, unlock or kill' : 'Lock / unlock') : 'Which car?';
+    $('carSub').textContent = on ? 'Cars with MooveTrax · type part of the plate, make or model' : 'Type part of the plate, make or model';
   }
 
   // ---------- DOORS (MooveTrax lock / unlock) ----------
   var doorsMode = false, doorIds = store('rr_doors') || [];
   function hasDoors(id) { return doorIds.indexOf(id) >= 0; }
+  function isOwner() { return !!session && session.role === 'owner'; }   // only decides what is shown; the server refuses kill / unkill from anyone else
+  function killOpen() { return !!$('carList').querySelector('.killBox.open'); }
   // ---------- ACTIVE TRIPS + KILL / UNKILL (owners only, v1.11.0) ----------
   var tripsSkew = 0, tripsData = null;
   $('tripsBtn').onclick = function () { show('s-trips'); loadTrips(); };
@@ -649,40 +655,66 @@
       ? '<div class="kv"><span class="tag bad" style="margin-left:0">⛔ KILLED</span> <span class="sub">kill sent ' + esc(t.lastKillAt.replace('T', ' ').slice(0, 16)) + (t.lastKillBy ? ' by ' + esc(t.lastKillBy) : '') + '</span></div>'
       : '';
   }
+  // Used on Active trips (t has the renter, card shows the KILLED tag) and on the owners' lock / unlock list
+  // (t.checkTrip: look up whether a renter has the car before the kill can be confirmed) — v1.14.0
+  var killNotes = {}, killBusy = {};   // by vehicle id, so an answer still shows after the list is redrawn
+  function drawKillNote(id) {
+    var n = killNotes[id];
+    document.querySelectorAll('.killRow').forEach(function (w) {
+      if (w.getAttribute('data-v') !== id) return;
+      var m = w.querySelector('.doorMsg');
+      m.className = 'doorMsg ' + (n ? n.cls : 'sub'); m.textContent = n ? n.text : '';
+      w.querySelectorAll('.killBtns button').forEach(function (x) { x.disabled = !!killBusy[id]; });
+    });
+  }
+  function setKillNote(id, text, cls) { if (text) killNotes[id] = { text: text, cls: cls || 'sub' }; else delete killNotes[id]; drawKillNote(id); }
+  function tripLine(t) { return (t.platform ? t.platform + ' renter: ' : 'Renter: ') + t.renter + (t.end ? ', due back ' + dayTxt(t.end, t.endTime) : ''); }
   function killRow(t, card) {
-    var w = document.createElement('div');
+    var w = document.createElement('div'), id = t.vehicleId;
+    w.className = 'killRow'; w.setAttribute('data-v', id);
     w.innerHTML = '<div class="doors killBtns"><button class="kill" data-cmd="kill">⛔ Kill</button><button class="unkill" data-cmd="unkill">✅ Unkill</button></div>' +
       '<div class="killBox" style="display:none"></div><div class="doorMsg sub"></div>';
-    var box = w.querySelector('.killBox'), msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('.killBtns button');
+    var box = w.querySelector('.killBox'), btns = w.querySelectorAll('.killBtns button');
     var code = norm(t.plate).slice(-3);
+    if (killNotes[id]) { var m0 = w.querySelector('.doorMsg'); m0.className = 'doorMsg ' + killNotes[id].cls; m0.textContent = killNotes[id].text; }
+    function close() { box.style.display = 'none'; box.className = 'killBox'; box.innerHTML = ''; }
     Array.prototype.forEach.call(btns, function (b) {
+      b.disabled = !!killBusy[id];
       b.onclick = function () {
-        var cmd = b.getAttribute('data-cmd'), kill = cmd === 'kill';
-        msg.textContent = ''; msg.className = 'doorMsg sub';
-        box.style.display = 'block';
-        box.innerHTML = '<b>' + (kill ? '⛔ Kill ' : '✅ Unkill ') + esc(t.plate) + '?</b><div class="sub">' +
-          (kill ? 'Renter: ' + esc(t.renter) + '. Kill is only sent if the car isn’t moving.' : 'Lets the car start again.') +
+        if (killBusy[id]) return;
+        var cmd = b.getAttribute('data-cmd'), kill = cmd === 'kill', ready = !(kill && t.checkTrip);
+        setKillNote(id, '');
+        $('carList').querySelectorAll('.killBox.open').forEach(function (o) { if (o !== box) { o.style.display = 'none'; o.className = 'killBox'; o.innerHTML = ''; } });   // one confirm box at a time
+        box.style.display = 'block'; box.className = 'killBox open';
+        box.innerHTML = '<b>' + (kill ? '⛔ Kill ' : '✅ Unkill ') + esc(t.plate) + '?</b>' + (t.label ? '<div class="sub">' + esc(t.label) + '</div>' : '') +
+          '<div class="tripWarn sub">' + (!kill ? '' : t.checkTrip ? 'Checking if a renter has this car…' : esc(tripLine(t))) + '</div>' +
+          '<div class="sub">' + (kill ? 'The car won’t start again until someone unkills it. The kill is refused if MooveTrax shows the car moving.' : 'Lets the car start again.') +
           ' Type <b>' + esc(code) + '</b> (last 3 of the plate) to confirm.</div>' +
           '<input class="text" maxlength="3" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="' + esc(code) + '">' +
           '<div class="row2"><button class="secondary cancel">Cancel</button><button class="go' + (kill ? '' : ' un') + '" disabled>' + (kill ? 'Kill car' : 'Unkill car') + '</button></div>';
-        var inp = box.querySelector('input'), go = box.querySelector('.go');
-        inp.oninput = function () { go.disabled = norm(inp.value) !== code; };
-        box.querySelector('.cancel').onclick = function () { box.style.display = 'none'; box.innerHTML = ''; };
+        var inp = box.querySelector('input'), go = box.querySelector('.go'), warn = box.querySelector('.tripWarn');
+        function check() { go.disabled = !ready || norm(inp.value) !== code; }
+        inp.oninput = check;
+        if (!ready) {
+          var done = function (text, cls) { if (!box.contains(warn)) return; warn.className = 'tripWarn ' + cls; warn.textContent = text; ready = true; check(); };
+          api('activeTrips').then(function (r) {
+            var on = (r.trips || []).filter(function (x) { return x.vehicleId === id; })[0];
+            if (on) done('⚠️ A renter has this car. ' + tripLine(on) + '.', 'bad'); else done('Not on a trip right now.', 'sub');
+          }).catch(function () { done('⚠️ Couldn’t check if a renter has this car. Make sure before you kill it.', 'bad'); });
+        }
+        box.querySelector('.cancel').onclick = close;
         go.onclick = function () {
-          if (go.disabled) return;
-          box.style.display = 'none'; box.innerHTML = '';
-          Array.prototype.forEach.call(btns, function (x) { x.disabled = true; });
-          msg.className = 'doorMsg sub'; msg.textContent = 'Sending ' + cmd + '…';
-          api('door', { vehicleId: t.vehicleId, cmd: cmd }).then(function () {
-            Array.prototype.forEach.call(btns, function (x) { x.disabled = false; });
-            msg.className = 'doorMsg ok';
-            msg.textContent = (kill ? '⛔ Kill' : '✅ Unkill') + ' sent to ' + t.plate + '. Check MooveTrax to confirm it took.';
-            t.lastKill = cmd; t.lastKillAt = new Date().toLocaleString('sv-SE').slice(0, 16); t.lastKillBy = session.name;
-            drawKillState(card, t);
+          if (go.disabled || killBusy[id]) return;
+          close();
+          killBusy[id] = true; setKillNote(id, 'Sending ' + cmd + '…');
+          api('door', { vehicleId: id, cmd: cmd }).then(function () {
+            killBusy[id] = false;
+            setKillNote(id, (kill ? '⛔ Kill' : '✅ Unkill') + ' sent to ' + t.plate + '. This doesn’t mean the car reacted. Check MooveTrax to confirm it took.', 'ok');
+            t.lastKill = cmd; t.lastKillAt = new Date().toLocaleString('sv-SE').slice(0, 16); t.lastKillBy = session && session.name;
+            if (card) drawKillState(card, t);
           }).catch(function (e) {
-            Array.prototype.forEach.call(btns, function (x) { x.disabled = false; });
-            msg.className = 'doorMsg bad';
-            msg.textContent = e.server ? e.message : 'No answer from the server (' + e.message + '). The ' + cmd + ' may still have gone through — check MooveTrax before trying again.';
+            killBusy[id] = false;
+            setKillNote(id, e.server ? e.message : 'No answer from the server (' + e.message + '). The ' + cmd + ' may still have gone through — check MooveTrax before trying again.', 'bad');
           });
         };
         inp.focus();
@@ -697,7 +729,7 @@
       store('rr_canAny', !!r.canAny);   // owners + jockeys with all-cars access get the "Lock / unlock a car" list
       $('doorsBtn').style.display = (session && (session.role === 'owner' || r.canAny)) ? 'block' : 'none';
       if (jobsCache && $('s-home').classList.contains('on')) renderJobs(jobsCache);
-      if ($('s-car').classList.contains('on')) renderCars();
+      if ($('s-car').classList.contains('on') && !killOpen()) renderCars();
     }).catch(function () {});
   }
   function doorRow(vehicleId, plate) {
