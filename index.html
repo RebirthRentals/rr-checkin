@@ -306,7 +306,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.7.0';   // server PAGE_VERSION (page build v1.14.0: owners kill / unkill any MooveTrax car)
+  var VERSION = '1.8.0';   // server PAGE_VERSION (page build v1.16.0: lock / unlock / location for Teslas)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -570,7 +570,7 @@
         '<div class="sub">' + esc(v.label) + '</div>';
       if (doorsMode) {
         c.appendChild(doorRow(v.id, v.plate));
-        if (isOwner()) c.appendChild(killRow({ vehicleId: v.id, plate: v.plate, label: v.label, checkTrip: true }, null));
+        if (isOwner() && !isTesla(v.id)) c.appendChild(killRow({ vehicleId: v.id, plate: v.plate, label: v.label, checkTrip: true }, null));
       }
       else c.onclick = function () { pickCar(v, null); };
       el.appendChild(c);
@@ -583,12 +583,14 @@
   function setDoorsMode(on) {
     doorsMode = on;
     $('carTitle').textContent = on ? (isOwner() ? 'Lock, unlock or kill' : 'Lock / unlock') : 'Which car?';
-    $('carSub').textContent = on ? 'Cars with MooveTrax · type part of the plate, make or model' : 'Type part of the plate, make or model';
+    $('carSub').textContent = on ? 'Cars with remote lock · type part of the plate, make or model' : 'Type part of the plate, make or model';
   }
 
   // ---------- DOORS (MooveTrax lock / unlock) ----------
   var doorsMode = false, doorIds = store('rr_doors') || [];
   function hasDoors(id) { return doorIds.indexOf(id) >= 0; }
+  var teslaIds = store('rr_teslas') || [];   // cars that go through Tesla: lock / unlock / location only
+  function isTesla(id) { return teslaIds.indexOf(id) >= 0; }
   function isOwner() { return !!session && session.role === 'owner'; }   // only decides what is shown; the server refuses kill / unkill from anyone else
   function killOpen() { return !!$('carList').querySelector('.killBox.open'); }
   // ---------- ACTIVE TRIPS + KILL / UNKILL (owners only, v1.11.0) ----------
@@ -726,6 +728,7 @@
   function loadDoorCars() {
     api('doorCars').then(function (r) {
       doorIds = r.ids || []; store('rr_doors', doorIds);
+      teslaIds = r.teslas || []; store('rr_teslas', teslaIds);
       store('rr_canAny', !!r.canAny);   // owners + jockeys with all-cars access get the "Lock / unlock a car" list
       $('doorsBtn').style.display = (session && (session.role === 'owner' || r.canAny)) ? 'block' : 'none';
       if (jobsCache && $('s-home').classList.contains('on')) renderJobs(jobsCache);
@@ -735,7 +738,7 @@
   function doorRow(vehicleId, plate) {
     var w = document.createElement('div');
     w.className = 'doorsWrap';
-    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button><button data-cmd="honk">📣 Honk</button></div><div class="doorMsg sub"></div>' +
+    w.innerHTML = '<div class="doors"><button data-cmd="unlock">🔓 Unlock</button><button data-cmd="lock">🔒 Lock</button>' + (isTesla(vehicleId) ? '' : '<button data-cmd="honk">📣 Honk</button>') + '</div><div class="doorMsg sub"></div>' +
       '<button class="whereBtn">📍 Where’s the car?</button><div class="whereBox"></div>';
     var msg = w.querySelector('.doorMsg'), btns = w.querySelectorAll('.doors button');
     var wb = w.querySelector('.whereBtn');
@@ -768,7 +771,7 @@
       var age = mins == null ? '' : mins < 1 ? 'just now' : mins < 60 ? mins + ' min ago' : mins < 2880 ? Math.round(mins / 60) + ' h ago' : Math.round(mins / 1440) + ' days ago';
       var url = 'https://maps.apple.com/?q=' + r.lat + ',' + r.lng;
       box.innerHTML = (r.img ? '<a href="' + esc(url) + '" target="_blank" rel="noopener"><img class="whereMap" alt="Map of the car’s location" src="' + esc(r.img) + '"></a>' : '') +
-        '<div class="whereInfo ' + (mins != null && mins > 60 ? 'warn' : 'sub') + '">Live GPS' + (r.fixAt ? ' · ' + esc(r.fixAt) : '') + (age ? ' (' + esc(age) + ')' : '') +
+        '<div class="whereInfo ' + (mins != null && mins > 60 ? 'warn' : 'sub') + '">' + (r.asleep ? 'Car is asleep · last known spot' : 'Live GPS') + (r.fixAt ? ' · ' + esc(r.fixAt) : '') + (age ? ' (' + esc(age) + ')' : '') +
         (mins != null && mins > 60 ? ' — car may have moved since' : '') + ' · <a class="nav" href="' + esc(url) + '" target="_blank" rel="noopener">Open in Maps ›</a></div>';
     }).catch(function (e) {
       btn.disabled = false; btn.textContent = '📍 Where’s the car?';
@@ -781,12 +784,13 @@
     busy(true);
     function go(pos) {
       var t0 = Date.now(), word = cmd;
-      say('Sending ' + word + '…');
+      say('Sending ' + word + '…' + (isTesla(vehicleId) ? ' A sleeping Tesla can take up to a minute.' : ''));
       // on a weak cell signal the answer can take a while — show that we're still waiting instead of looking stuck
       var tick = setInterval(function () { say('Still waiting for an answer… ' + Math.round((Date.now() - t0) / 1000) + ' s'); }, 3000);
       api('door', Object.assign({ vehicleId: vehicleId, cmd: cmd }, pos || {})).then(function () {
         clearInterval(tick); busy(false);
         say(cmd === 'honk' ? '📣 Honk sent to ' + plate + ' — the horn sounds 5 times in a few seconds. Listen for it.'
+          : isTesla(vehicleId) ? (cmd === 'unlock' ? '🔓 ' + plate + ' accepted the unlock.' : '🔒 ' + plate + ' accepted the lock.')
           : (cmd === 'unlock' ? '🔓 Unlock' : '🔒 Lock') + ' sent to ' + plate + ' — give it a few seconds. If nothing happens, try once more.', 'ok');
       }).catch(function (e) {
         clearInterval(tick); busy(false);
