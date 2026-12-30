@@ -306,7 +306,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.8.0';   // server PAGE_VERSION (page build v1.16.0: lock / unlock / location for Teslas)
+  var VERSION = '1.9.0';   // server PAGE_VERSION (page build v1.17.0: library photos numbered in the order they were taken)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -1184,13 +1184,22 @@
           URL.revokeObjectURL(url);
           shot.takenAt = taken ? taken.toISOString() : '';
           if (lib !== mine) return;
-          mine[kind].push(shot); mine.reading--; renderLib(); next();
+          mine[kind].push(shot); mine[kind] = byTaken(mine[kind]); mine.reading--; renderLib(); next();
         };
         img.onerror = function () { URL.revokeObjectURL(url); if (lib !== mine) return; mine.reading--; $('libErr').textContent = 'One photo couldn’t be opened and was skipped'; renderLib(); next(); };
         img.src = url;
       });
     })();
   };
+  // Oldest first, so the numbers in Drive follow the order the photos were taken, whatever order they were picked in.
+  // A photo without a date stays right after the photo it was picked behind.
+  var pickSeq = 0;
+  function byTaken(arr) {
+    arr.forEach(function (x) { if (x.seq == null) x.seq = ++pickSeq; });
+    var last = 0;
+    arr.slice().sort(function (a, b) { return a.seq - b.seq; }).forEach(function (x) { if (x.takenAt) last = Date.parse(x.takenAt); x.sortAt = last; });
+    return arr.sort(function (a, b) { return (a.sortAt - b.sortAt) || (a.seq - b.seq); });
+  }
   function libMinWalk() { return session && session.role === 'owner' ? 0 : 1; }
   function whenText(iso) {
     var d = new Date(iso);
@@ -1240,10 +1249,10 @@
     api('start', { vehicleId: p.vehicleId, type: p.type, assignmentId: p.assignmentId }).then(function (r) {
       var id = r.checkinId, now = new Date().toISOString();
       stats[id] = stats[id] || { total: 0, done: 0 };
-      enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'plate', dataUrl: shots.plate.dataUrl, takenAt: shots.plate.takenAt || now });
-      enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'odo', dataUrl: shots.odo.dataUrl, takenAt: shots.odo.takenAt || now });
-      shots.walk.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'walk', dataUrl: x.dataUrl, takenAt: x.takenAt || now }); });
-      shots.dmg.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'damage', dataUrl: x.dataUrl, takenAt: x.takenAt || now }); });
+      enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'plate', dataUrl: shots.plate.dataUrl, takenAt: shots.plate.takenAt || now, noDate: !shots.plate.takenAt });
+      enqueue({ op: 'photo', checkinId: id, n: 0, kind: 'odo', dataUrl: shots.odo.dataUrl, takenAt: shots.odo.takenAt || now, noDate: !shots.odo.takenAt });
+      shots.walk.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'walk', dataUrl: x.dataUrl, takenAt: x.takenAt || now, noDate: !x.takenAt }); });
+      shots.dmg.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'damage', dataUrl: x.dataUrl, takenAt: x.takenAt || now, noDate: !x.takenAt }); });
       var total = 2 + shots.walk.length + shots.dmg.length;
       enqueue({ op: 'finish', checkinId: id, photos: total, odo: true, damage: shots.dmg.length > 0, damageNote: dmgNote, parkedAt: parked });
       btn.textContent = 'Upload photos';
