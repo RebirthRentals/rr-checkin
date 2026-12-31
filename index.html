@@ -31,6 +31,13 @@
   .tag { display:inline-block; font-size:12px; font-weight:700; padding:3px 8px; border-radius:999px; background:var(--card2); color:var(--muted); margin-left:6px; vertical-align:middle; }
   .tag.bad { background:#3a1d22; color:var(--bad); } .tag.warn { background:#3a301a; color:var(--warn); } .tag.ok { background:#163326; color:var(--ok); }
   .who { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:700; margin:16px 0 8px; }
+  .addons { margin-top:10px; padding:10px 12px; border-radius:12px; background:#fbbf24; color:#1c1400; font-size:16px; }
+  .addons b { font-weight:800; }
+  .addons .sm { font-size:13px; }
+  .addons .it { margin-top:8px; font-weight:700; }
+  .addons .ans { display:flex; gap:8px; margin-top:6px; }
+  .addons .ans button { flex:1; min-height:46px; margin:0; padding:8px; font-size:15px; background:#fff; color:#1c1400; border:2px solid #1c1400; }
+  .addons .ans button.on { background:#1c1400; color:#fff; }
   .who .n { font-size:12px; font-weight:700; padding:2px 8px; border-radius:999px; background:var(--card2); color:var(--muted); }
   .who .me { font-size:12px; color:var(--accent); font-weight:600; }
   .cd { font-weight:700; } .cd.ok { color:var(--ok); } .cd.warn { color:var(--warn); } .cd.bad { color:var(--bad); }
@@ -211,6 +218,7 @@
     <button data-type="Post-trip">Post-trip<small>After the guest returns it</small></button>
     <button data-type="Refresh">Refresh<small>Car sat a while — fresh photos before the next trip</small></button>
   </div>
+  <div id="typeExtras"></div>
   <div class="spacer"></div>
   <button id="openCamBtn" disabled>Open camera</button>
   <button class="secondary" id="libBtn" style="margin-top:10px" disabled>🖼 Upload photos from the library</button>
@@ -237,6 +245,7 @@
     <div class="row" style="margin-top:6px"><button class="secondary" id="libDmgAdd">＋ Add damage photos</button><button class="small secondary" id="libDmgClear" style="display:none">Clear</button></div>
     <textarea id="libDmgNote" style="display:none;margin-top:8px" placeholder="What and where (e.g. scratch, rear bumper, left side)"></textarea></div>
   <div id="libWarn"></div>
+  <div id="libExtras"></div>
   <h2>Where is the car parked?</h2>
   <input class="text" id="libParked" placeholder="Lot / level / spot (optional)" autocomplete="off">
   <div class="spacer"></div>
@@ -256,6 +265,7 @@
     <h2>Damage notes</h2>
     <textarea id="dmgNote" placeholder="What and where (e.g. scratch, rear bumper, left side)"></textarea>
   </div>
+  <div id="fExtras"></div>
   <h2>Where did you park?</h2>
   <input class="text" id="parkedAt" placeholder="Level / row / spot (optional)" autocomplete="off">
   <div class="sub" id="gpsStatus" style="margin-top:6px"></div>
@@ -306,7 +316,7 @@
 <script>
 (function () {
   'use strict';
-  var VERSION = '1.9.0';   // server PAGE_VERSION (page build v1.17.0: library photos numbered in the order they were taken)
+  var VERSION = '1.10.0';   // server PAGE_VERSION (page build v1.18.0: trip add-ons on jobs and check-ins)
   var ENDPOINT = 'https://script.google.com/macros/s/AKfycbwRc30pniHOAfDf9Q8e7azzdOX_lV1fcSaNKv4_FEeWJBG-yNTN56JH-Xz95qsQpl1e/exec';
   var MAX_EDGE = 1280, QUALITY = 0.72, ODO_EDGE = 1600, ODO_QUALITY = 0.85, PARALLEL = 4;
   var $ = function (id) { return document.getElementById(id); };
@@ -532,6 +542,7 @@
           '<div class="sub">' + esc(j.label) + '</div>' +
           (!done && !cancelled && dl != null ? '<div class="kv cd" data-dl="' + dl + '" data-pt="' + (j.type === 'Post-trip' ? 1 : 0) + '">' + cdHtml(dl, j.type === 'Post-trip') + '</div>' : '') +
           '<div class="kv"><b>' + esc(j.type || 'Job') + '</b>' + (j.assignee && !grouped ? ' · ' + esc(j.assignee) : '') + '</div>' +
+          (!done && !cancelled ? addonsCard(j.extras) : '') +
           (j.carAt ? '<div class="kv"><b>Car is at:</b> ' + esc(placeText(j.carAt)) + (j.parking ? ' · ' + esc(j.parking) : '') +
             (j.locationAt ? ' <span class="muted">(' + esc(ago(j.locationAt)) + ')</span>' : '') + navLink(j.carAt) + '</div>' : '') +
           (j.takeTo && j.takeTo !== j.carAt ? '<div class="kv"><b>Take it to:</b> ' + esc(j.takeTo) + navLink(j.takeTo) + '</div>' : '') +
@@ -811,6 +822,47 @@
 
   // ---------- TYPE / CONFIRM ----------
   var pick = null;   // {vehicle, type, assignmentId}
+  // ---------- ADD-ONS (snow chains, child seats, ...) ----------
+  // ex = { items: [names], post: bool, when: text } or null. ans = { item name: true | false }.
+  function addonsCard(ex) {
+    if (!ex || !ex.items || !ex.items.length) return '';
+    return '<div class="addons"><b>' + (ex.post ? '🎒 Add-ons that should come back: ' : '🎒 Add-ons to put in the car: ') + '</b>' + ex.items.map(esc).join(', ') +
+      (ex.when ? '<div class="sm">For the trip starting ' + esc(ex.when) + '</div>' : '') + '</div>';
+  }
+  function addonsMissing(ex, ans) { return ex && ex.items ? ex.items.filter(function (n) { return typeof (ans || {})[n] !== 'boolean'; }).length : 0; }
+  function addonsAsk(box, ex, ans, onChange) {
+    box.innerHTML = '';
+    if (!ex || !ex.items || !ex.items.length) return;
+    var c = document.createElement('div'); c.className = 'addons';
+    c.innerHTML = '<b>' + (ex.post ? '🎒 Did the add-ons come back?' : '🎒 Are the add-ons in the car?') + '</b>' + (ex.when ? '<div class="sm">For the trip starting ' + esc(ex.when) + '</div>' : '');
+    ex.items.forEach(function (n) {
+      var it = document.createElement('div'); it.className = 'it'; it.textContent = n;
+      var row = document.createElement('div'); row.className = 'ans';
+      [[true, ex.post ? '✓ It’s back' : '✓ In the car'], [false, ex.post ? '✗ Missing' : '✗ Not in the car']].forEach(function (o) {
+        var b = document.createElement('button'); b.textContent = o[1]; b.className = ans[n] === o[0] ? 'on' : '';
+        b.onclick = function () { ans[n] = o[0]; addonsAsk(box, ex, ans, onChange); onChange(); };
+        row.appendChild(b);
+      });
+      c.appendChild(it); c.appendChild(row);
+    });
+    if (ex.items.some(function (n) { return ans[n] === false; })) { var w = document.createElement('div'); w.className = 'sm'; w.style.marginTop = '8px'; w.textContent = 'You can still finish. Call an owner now so they can sort it out.'; c.appendChild(w); }
+    box.appendChild(c);
+  }
+  function addonsOut(ex, ans) { return ex && ex.items ? ex.items.map(function (n) { return { name: n, ok: ans[n] === true }; }) : undefined; }
+  function loadExtras() {
+    var p = pick; $('typeExtras').innerHTML = '';
+    if (!p || !p.type) return Promise.resolve(null);
+    var type = p.type; p.ex = undefined; p.ans = {};
+    return api('extras', { vehicleId: p.vehicleId, type: type, assignmentId: p.assignmentId }).then(function (ex) {
+      if (p.type !== type) return p.ex;
+      p.ex = ex || null;
+      if (pick === p) { $('typeExtras').innerHTML = addonsCard(p.ex); if (lib) renderLib(); }
+      return p.ex;
+    }, function (e) {   // server problem: never block a check-in over add-ons; no signal: the caller tries again
+      if (e && e.server) { if (p.type === type) p.ex = null; return null; }
+      throw e;
+    });
+  }
   function pickCar(v, job) {
     pick = { vehicleId: v.id, plate: v.plate, label: v.label, type: job ? job.type : null, assignmentId: job ? job.id : '' };
     $('cPlate').textContent = v.plate; $('cLabel').textContent = v.label;
@@ -818,6 +870,7 @@
     $('openCamBtn').disabled = !pick.type; $('startErr').textContent = '';
     $('libBtn').disabled = !pick.type;
     show('s-type');
+    loadExtras().catch(function () {});
   }
   function startFromJob(j) {
     var v = vehicles.filter(function (x) { return x.id === j.vehicleId; })[0] || { id: j.vehicleId, plate: j.plate, label: j.label };
@@ -831,12 +884,13 @@
       pick.type = b.getAttribute('data-type');
       Array.prototype.forEach.call($('types').children, function (x) { x.classList.toggle('sel', x === b); });
       $('openCamBtn').disabled = false; $('libBtn').disabled = false;
+      loadExtras().catch(function () {});
     };
   });
   $('openCamBtn').onclick = function () {
     var btn = $('openCamBtn'); btn.disabled = true; btn.textContent = 'Starting…'; $('startErr').textContent = '';
     api('start', { vehicleId: pick.vehicleId, type: pick.type, assignmentId: pick.assignmentId }).then(function (r) {
-      current = { checkinId: r.checkinId, plate: r.plate, label: r.label, type: r.type, walk: 0, dmg: 0, odo: false, thumbs: [], refreshAfter: r.refreshAfter || '' };
+      current = { checkinId: r.checkinId, plate: r.plate, label: r.label, type: r.type, walk: 0, dmg: 0, odo: false, thumbs: [], refreshAfter: r.refreshAfter || '', extras: r.extras || null, exAns: {} };
       store('rr_current', current);
       btn.textContent = 'Open camera'; btn.disabled = false;
       openCamera('walk');
@@ -1051,6 +1105,7 @@
     $('fThumbs').innerHTML = current.thumbs.filter(String).map(function (t) { return '<img src="' + t + '">'; }).join('');
     $('dmgBox').style.display = current.dmg ? 'block' : 'none';
     renderOdo();
+    addonsAsk($('fExtras'), current.extras, current.exAns = current.exAns || {}, function () { store('rr_current', current); $('finishErr').textContent = ''; });
     $('finishErr').textContent = '';
     show('s-finish');
     gps = null; $('gpsStatus').textContent = 'Getting location…';
@@ -1089,10 +1144,11 @@
   };
   $('finishBtn').onclick = function () {
     if (!current.odo) { $('finishErr').textContent = 'Take the odometer photo first'; return; }
+    if (addonsMissing(current.extras, current.exAns)) { $('finishErr').textContent = 'Answer the add-ons question first'; $('fExtras').scrollIntoView({ block: 'center' }); return; }
     var total = 1 + current.walk + current.dmg;
     enqueue({ op: 'finish', checkinId: current.checkinId, photos: total, odo: true, damage: current.dmg > 0,
       damageNote: $('dmgNote').value.trim(), parkedAt: $('parkedAt').value.trim(),
-      lat: gps && gps.lat, lng: gps && gps.lng, acc: gps && gps.acc });
+      lat: gps && gps.lat, lng: gps && gps.lng, acc: gps && gps.acc, extras: addonsOut(current.extras, current.exAns) });
     $('doneTitle').textContent = current.plate + ' · ' + current.type;
     $('doneSub').textContent = total + ' photo' + (total === 1 ? '' : 's') + ' saved';
     lastDone = current.checkinId;
@@ -1237,6 +1293,7 @@
     $('libSave').disabled = !(lib.plate && lib.odo) || lib.walk.length < libMinWalk() || lib.reading > 0;
     $('libSave').textContent = lib.reading ? 'Reading photos…' : !(lib.plate && lib.odo) ? 'Pick the plate + odometer first' :
       lib.walk.length < libMinWalk() ? 'Add the walkaround photos' : 'Upload ' + total + ' photos';
+    addonsAsk($('libExtras'), pick && pick.ex, (pick && pick.ans) || {}, function () { $('libErr').textContent = ''; });
     $('libSwap').style.display = (lib.plate || lib.odo) ? 'block' : 'none';
     $('libPickBoth').textContent = (lib.plate && lib.odo) ? '🖼 Pick both again' : '🖼 Pick plate + odometer photos';
   }
@@ -1244,6 +1301,13 @@
     if (!lib || !lib.plate || !lib.odo) { $('libErr').textContent = 'Pick both photos first'; return; }
     if (lib.reading) { $('libErr').textContent = 'Still reading photos — one moment'; return; }
     if (lib.walk.length < libMinWalk()) { $('libErr').textContent = 'Add the walkaround photos first'; return; }
+    if (pick.ex === undefined) {   // add-ons not loaded yet (weak signal): get them before anything is sent
+      $('libSave').disabled = true; $('libSave').textContent = 'Checking add-ons…';
+      loadExtras().then(function (ex) { if (!lib) return; renderLib(); if (ex) $('libErr').textContent = 'Answer the add-ons question first'; else $('libSave').click(); })
+        .catch(function () { if (!lib) return; renderLib(); $('libErr').textContent = 'No connection — move to better signal and try again'; });
+      return;
+    }
+    if (addonsMissing(pick.ex, pick.ans)) { $('libErr').textContent = 'Answer the add-ons question first'; $('libExtras').scrollIntoView({ block: 'center' }); return; }
     var btn = $('libSave'); btn.disabled = true; btn.textContent = 'Saving…'; $('libErr').textContent = '';
     var shots = lib, parked = $('libParked').value.trim(), dmgNote = $('libDmgNote').value.trim(), p = pick;
     api('start', { vehicleId: p.vehicleId, type: p.type, assignmentId: p.assignmentId }).then(function (r) {
@@ -1254,7 +1318,7 @@
       shots.walk.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'walk', dataUrl: x.dataUrl, takenAt: x.takenAt || now, noDate: !x.takenAt }); });
       shots.dmg.forEach(function (x, i) { enqueue({ op: 'photo', checkinId: id, n: i + 1, kind: 'damage', dataUrl: x.dataUrl, takenAt: x.takenAt || now, noDate: !x.takenAt }); });
       var total = 2 + shots.walk.length + shots.dmg.length;
-      enqueue({ op: 'finish', checkinId: id, photos: total, odo: true, damage: shots.dmg.length > 0, damageNote: dmgNote, parkedAt: parked });
+      enqueue({ op: 'finish', checkinId: id, photos: total, odo: true, damage: shots.dmg.length > 0, damageNote: dmgNote, parkedAt: parked, extras: addonsOut(p.ex, p.ans) });
       btn.textContent = 'Upload photos';
       lib = null; $('libDmgNote').value = '';
       $('doneTitle').textContent = r.plate + ' · ' + r.type;
